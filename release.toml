@@ -1,0 +1,9 @@
+sign-commit = false
+sign-tag = false
+push = true
+publish = true
+tag-name = "v{{version}}"
+pre-release-commit-message = "chore(release): {{crate_name}} version {{version}}"
+tag-message = "chore(release): {{crate_name}} version {{version}}"
+pre-release-hook = ["git-cliff", "-o", "CHANGELOG.md", "--tag", "v{{version}}"]
+allow-branch = ["main"]

@@ -1,0 +1,162 @@
+{
+  "title": "RFC 0000: Modular Per-Use-Case Ray Tracing",
+  "decisions": [
+    {
+      "id": "O1",
+      "rfc": "RFC 0000",
+      "label": "Non-RT Vulkan 1.4 Device Boot Policy",
+      "options": ["O1-A", "O1-B"],
+      "discouraged": [],
+      "active_when": null
+    },
+    {
+      "id": "O2",
+      "rfc": "RFC 0000",
+      "label": "Startup Memory Reservation",
+      "options": ["O2-A", "O2-B"],
+      "discouraged": [],
+      "active_when": null
+    },
+    {
+      "id": "G-Choice",
+      "rfc": "RFC 0002",
+      "label": "Non-RT Global Illumination",
+      "options": ["G2", "G3", "G4"],
+      "discouraged": ["G4"],
+      "active_when": null
+    },
+    {
+      "id": "D-Choice",
+      "rfc": "RFC 0001",
+      "label": "Non-RT Direct Local Shadows",
+      "options": ["D2", "D3", "D4"],
+      "discouraged": ["D3"],
+      "active_when": null
+    },
+    {
+      "id": "R-Choice",
+      "rfc": "RFC 0003",
+      "label": "Non-RT Opaque Reflections",
+      "options": ["R2", "R3", "R4"],
+      "discouraged": ["R4"],
+      "active_when": null
+    },
+    {
+      "id": "W-Choice",
+      "rfc": "RFC 0004",
+      "label": "Non-RT Water and Planar-Glass Reflections",
+      "options": ["W2", "W3", "W4"],
+      "discouraged": ["W3"],
+      "active_when": null
+    },
+    {
+      "id": "F-Choice",
+      "rfc": "RFC 0005",
+      "label": "Non-RT Volumetric Froxel Fog",
+      "options": ["F1a", "F1b"],
+      "discouraged": [],
+      "active_when": null
+    },
+    {
+      "id": "F-Dep-Policy",
+      "rfc": "RFC 0005",
+      "label": "Froxel Local-Shadow Dependency Policy",
+      "options": ["E1", "E2", "E3"],
+      "discouraged": ["E2", "E3"],
+      "active_when": {
+        "decision": "F-Choice",
+        "in": ["F1b"]
+      }
+    }
+  ],
+  "hard_deps": [
+    {
+      "from": "F-Choice",
+      "to": "D-Choice",
+      "when_option": "F1b",
+      "requires_any_of": ["D2", "D3", "D4"],
+      "reason": "F1b binds directly to RFC 0001 LocalShadowSource (D2 Cached Atlas, D3 VSM, or D4 MDF)."
+    }
+  ],
+  "soft_deps": [
+    {
+      "kind": "soft_requires",
+      "from": "D-Choice",
+      "when_option": "D4",
+      "to": "G-Choice",
+      "prefers_any_of": ["G3"],
+      "reason": "RFC 0001 Sec 4.3 & 6: D4 standalone MDF/GDF overhead is justified only when RFC 0002 selects G3."
+    },
+    {
+      "kind": "soft_requires",
+      "from": "R-Choice",
+      "when_option": "R3",
+      "to": "G-Choice",
+      "prefers_any_of": ["G3"],
+      "reason": "RFC 0003 Sec 4 & 6: R3 is recommended conditionally if and only if RFC 0002 selects G3."
+    },
+    {
+      "kind": "soft_requires_any",
+      "from": "W-Choice",
+      "when_option": "W4",
+      "targets": [
+        {
+          "to": "G-Choice",
+          "prefers_any_of": ["G3"]
+        },
+        {
+          "to": "R-Choice",
+          "prefers_any_of": ["R3"]
+        }
+      ],
+      "reason": "RFC 0004 Sec 5 & 7: W4 is recommended only when G3 or R3 pays for Pass 3b GDF and Surface Cards."
+    },
+    {
+      "kind": "soft_synergy",
+      "from": "G-Choice",
+      "when_option": "G3",
+      "targets": [
+        {
+          "to": "R-Choice",
+          "prefers_any_of": ["R3"]
+        },
+        {
+          "to": "W-Choice",
+          "prefers_any_of": ["W4"]
+        }
+      ],
+      "require_all": true,
+      "reason": "RFC 0002 Sec 4 & 6: Paying G3 SDF and Surface Card cost strictly for GI alone without R3 and W4 gives poor ROI."
+    },
+    {
+      "kind": "soft_synergy",
+      "from": "G-Choice",
+      "when_option": "G2",
+      "targets": [
+        {
+          "to": "R-Choice",
+          "prefers_any_of": ["R2"]
+        },
+        {
+          "to": "W-Choice",
+          "prefers_any_of": ["W2"]
+        }
+      ],
+      "require_all": true,
+      "reason": "RFC 0002 Sec 4, RFC 0003 Sec 6, RFC 0004 Sec 7: Zero-offline screen-space stack pairs G2 with R2 and W2 sharing Hi-Z and prev_opaque_half."
+    },
+    {
+      "kind": "soft_synergy",
+      "from": "R-Choice",
+      "when_option": "R2",
+      "targets": [
+        {
+          "to": "W-Choice",
+          "prefers_any_of": ["W2"]
+        }
+      ],
+      "require_all": true,
+      "reason": "RFC 0003 Sec 4 & RFC 0004 Sec 5: R2 and W2 share one Hi-Z SSR trace kernel and Horizon Heightmap fallback."
+    }
+  ]
+}

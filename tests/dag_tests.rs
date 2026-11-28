@@ -1,0 +1,391 @@
+//! Integration tests for `decision-dag` library, CLI, and `rmcp` MCP server.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use decision_dag::{
+    DEFAULT_MAX_COMBINATIONS, DecisionDagError, DecisionManifest, DecisionSpec, HardDep,
+    analyze_manifest, manifest_json_schema, parse_manifest_json, render_markdown,
+};
+
+fn load_modular_ray_tracing_manifest() -> DecisionManifest {
+    let raw = include_str!("../examples/modular-ray-tracing.dag.json");
+    let Ok(manifest) = parse_manifest_json(raw) else {
+        panic!("modular-ray-tracing.dag.json should parse cleanly");
+    };
+    manifest
+}
+
+#[test]
+fn modular_ray_tracing_exact_pruning() {
+    let manifest = load_modular_ray_tracing_manifest();
+    let Ok(report) = analyze_manifest(&manifest, DEFAULT_MAX_COMBINATIONS) else {
+        panic!("modular-ray-tracing manifest analysis should succeed");
+    };
+
+    assert_eq!(report.metrics.raw_cartesian_count, 1944);
+    assert_eq!(report.metrics.unique_normalized_count, 1296);
+    assert_eq!(report.metrics.hard_valid_count, 1296);
+    assert_eq!(report.metrics.soft_coherent_count, 688);
+    assert_eq!(report.metrics.recommended_coherent_count, 24);
+    assert_eq!(report.metrics.soft_core_profile_count, 172);
+    assert_eq!(report.metrics.recommended_core_profile_count, 6);
+    assert_eq!(report.metrics.strictly_independent_ids, vec!["O1", "O2"]);
+    assert_eq!(
+        report.waves,
+        vec![
+            vec!["O1", "O2", "G-Choice", "D-Choice", "R-Choice", "W-Choice",],
+            vec!["F-Choice"],
+            vec!["F-Dep-Policy"],
+        ]
+    );
+    assert_eq!(report.soft_clusters.len(), 1);
+    assert_eq!(report.soft_clusters[0].decisions.len(), 4);
+
+    let markdown = render_markdown(&report);
+    assert!(
+        markdown.contains("flowchart TD"),
+        "expected Mermaid flowchart in Markdown output"
+    );
+    assert!(
+        markdown.contains("Strictly Independent"),
+        "expected Strictly Independent classification in Markdown output"
+    );
+    assert!(
+        markdown.contains("Recommended Coherent Core Profiles"),
+        "expected Recommended Coherent Core Profiles heading in Markdown output"
+    );
+}
+
+#[test]
+fn hard_cycle_detected_with_path() {
+    let manifest = DecisionManifest {
+        title: String::from("Cyclic Hard DAG"),
+        decisions: vec![
+            DecisionSpec {
+                id: String::from("A"),
+                rfc: String::new(),
+                label: String::new(),
+                options: vec![String::from("A1"), String::from("A2")],
+                discouraged: Vec::new(),
+                active_when: None,
+            },
+            DecisionSpec {
+                id: String::from("B"),
+                rfc: String::new(),
+                label: String::new(),
+                options: vec![String::from("B1"), String::from("B2")],
+                discouraged: Vec::new(),
+                active_when: None,
+            },
+        ],
+        hard_deps: vec![
+            HardDep {
+                from: String::from("B"),
+                to: String::from("A"),
+                when_option: None,
+                requires_any_of: None,
+                reason: String::new(),
+            },
+            HardDep {
+                from: String::from("A"),
+                to: String::from("B"),
+                when_option: None,
+                requires_any_of: None,
+                reason: String::new(),
+            },
+        ],
+        soft_deps: Vec::new(),
+    };
+
+    let Err(err) = analyze_manifest(&manifest, DEFAULT_MAX_COMBINATIONS) else {
+        panic!("expected CycleDetected error for cyclic Hard DAG");
+    };
+    assert!(
+        matches!(err, DecisionDagError::CycleDetected { .. }),
+        "expected DecisionDagError::CycleDetected, got {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("A -> B -> A"),
+        "expected cycle path `A -> B -> A` in `{msg}`"
+    );
+}
+
+#[test]
+fn combination_limit_enforced() {
+    let manifest = load_modular_ray_tracing_manifest();
+    let Err(err) = analyze_manifest(&manifest, 10) else {
+        panic!("expected CombinationLimitExceeded error when max_combinations = 10");
+    };
+    assert!(
+        matches!(
+            err,
+            DecisionDagError::CombinationLimitExceeded {
+                raw_count,
+                max_combinations: 10
+            } if raw_count > 10
+        ),
+        "expected CombinationLimitExceeded(> 10, 10), got {err:?}"
+    );
+}
+
+#[test]
+fn schema_generation_succeeds() {
+    let Ok(schema_str) = manifest_json_schema() else {
+        panic!("manifest_json_schema should succeed");
+    };
+    assert!(
+        schema_str.contains("DecisionManifest"),
+        "expected schema text to contain `DecisionManifest`"
+    );
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&schema_str) else {
+        panic!("manifest_json_schema output should be valid JSON");
+    };
+    assert_eq!(
+        parsed.get("title").and_then(serde_json::Value::as_str),
+        Some("DecisionManifest")
+    );
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_no_args_prints_help_and_exits_nonzero_or_help() {
+    let Ok(output) = std::process::Command::new(env!("CARGO_BIN_EXE_decision-dag")).output() else {
+        panic!("failed to spawn decision-dag binary");
+    };
+
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit when invoked with zero arguments"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stderr.contains("Usage:") || stdout.contains("Usage:"),
+        "expected `Usage:` in stderr or stdout; stderr=`{stderr}`, stdout=`{stdout}`"
+    );
+    if cfg!(feature = "mcp") {
+        assert!(
+            stderr.contains("mcp") || stdout.contains("mcp"),
+            "expected `mcp` subcommand in help output; stderr=`{stderr}`, stdout=`{stdout}`"
+        );
+    }
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn cli_analyze_example_succeeds() {
+    let Ok(output) = std::process::Command::new(env!("CARGO_BIN_EXE_decision-dag"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "analyze",
+            "examples/modular-ray-tracing.dag.json",
+            "--format",
+            "json",
+        ])
+        .output()
+    else {
+        panic!("failed to spawn decision-dag binary");
+    };
+
+    assert!(
+        output.status.success(),
+        "expected exit status 0, stderr=`{}`",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        panic!(
+            "CLI JSON output should parse: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    };
+    assert_eq!(
+        parsed
+            .get("metrics")
+            .and_then(|m| m.get("recommended_core_profile_count"))
+            .and_then(serde_json::Value::as_u64),
+        Some(6)
+    );
+}
+
+#[cfg(all(feature = "cli", feature = "mcp"))]
+#[allow(clippy::too_many_lines)]
+#[test]
+fn mcp_stdio_initialize_list_and_call_tool() {
+    use std::collections::HashMap;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::{Command, Stdio};
+
+    let Ok(mut child) = Command::new(env!("CARGO_BIN_EXE_decision-dag"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        panic!("failed to spawn decision-dag mcp server");
+    };
+
+    let Some(mut stdin) = child.stdin.take() else {
+        panic!("child stdin should be piped");
+    };
+    let Some(stdout) = child.stdout.take() else {
+        panic!("child stdout should be piped");
+    };
+
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0.1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"analyze_decision_dag","arguments":{"manifest_path":"examples/modular-ray-tracing.dag.json","format":"json"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"analyze_decision_dag","arguments":{"manifest":{"title":"Inline Typed Test","decisions":[{"id":"A","options":["A1","A2"]},{"id":"B","options":["B1"]}]},"format":"json"}}}"#,
+    ];
+
+    for line in requests {
+        if let Err(err) = writeln!(stdin, "{line}") {
+            panic!("failed writing JSON-RPC line to MCP stdin: {err}");
+        }
+    }
+    if let Err(err) = stdin.flush() {
+        panic!("failed flushing MCP stdin: {err}");
+    }
+
+    let mut reader = BufReader::new(stdout);
+    let mut responses: HashMap<u64, serde_json::Value> = HashMap::new();
+    let mut line_buf = String::new();
+
+    while responses.len() < 4 {
+        line_buf.clear();
+        let Ok(bytes) = reader.read_line(&mut line_buf) else {
+            panic!("failed reading line from MCP stdout");
+        };
+        if bytes == 0 {
+            break;
+        }
+        let trimmed = line_buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            panic!("MCP stdout line should be valid JSON-RPC: `{trimmed}`");
+        };
+        if let Some(id) = val.get("id").and_then(serde_json::Value::as_u64) {
+            responses.insert(id, val);
+        }
+    }
+
+    drop(stdin);
+    let Ok(output) = child.wait_with_output() else {
+        panic!("failed waiting for MCP server process");
+    };
+    assert!(
+        output.status.success(),
+        "MCP server exited with non-zero status; stderr=`{}`",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let Some(init_resp) = responses.get(&1) else {
+        panic!("missing JSON-RPC response for id=1");
+    };
+    assert_eq!(
+        init_resp
+            .get("result")
+            .and_then(|r| r.get("serverInfo"))
+            .and_then(|s| s.get("name"))
+            .and_then(serde_json::Value::as_str),
+        Some("decision-dag"),
+        "expected `result.serverInfo.name == \"decision-dag\"` in initialize response: {init_resp}"
+    );
+    let instructions = init_resp
+        .get("result")
+        .and_then(|r| r.get("instructions"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    assert!(
+        instructions.contains("Strictly Independent")
+            && instructions.contains("from` DEPENDS ON `to"),
+        "expected workflow and edge-direction instructions in initialize response: `{instructions}`"
+    );
+
+    let Some(list_resp) = responses.get(&2) else {
+        panic!("missing JSON-RPC response for id=2");
+    };
+    let Some(tools) = list_resp
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        panic!("expected `result.tools` array in tools/list response: {list_resp}");
+    };
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(serde_json::Value::as_str))
+        .collect();
+    assert!(
+        tool_names.contains(&"analyze_decision_dag"),
+        "expected `analyze_decision_dag` in {tool_names:?}"
+    );
+    assert!(
+        tool_names.contains(&"validate_decision_dag"),
+        "expected `validate_decision_dag` in {tool_names:?}"
+    );
+    assert!(
+        tool_names.contains(&"get_manifest_schema"),
+        "expected `get_manifest_schema` in {tool_names:?}"
+    );
+    let analyze_tool = tools
+        .iter()
+        .find(|t| t.get("name").and_then(serde_json::Value::as_str) == Some("analyze_decision_dag"))
+        .expect("analyze_decision_dag tool entry");
+    assert_eq!(
+        analyze_tool
+            .get("annotations")
+            .and_then(|a| a.get("readOnlyHint"))
+            .and_then(serde_json::Value::as_bool),
+        Some(true),
+        "expected readOnlyHint=true annotation on analyze_decision_dag"
+    );
+    assert!(
+        analyze_tool
+            .get("inputSchema")
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.get("manifest"))
+            .is_some(),
+        "expected typed `manifest` property in analyze_decision_dag inputSchema"
+    );
+
+    let Some(call_resp) = responses.get(&3) else {
+        panic!("missing JSON-RPC response for id=3");
+    };
+    let Some(text) = call_resp
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        panic!("expected `result.content[0].text` in tools/call response: {call_resp}");
+    };
+    assert!(
+        text.contains("\"recommended_core_profile_count\": 6"),
+        "expected `\"recommended_core_profile_count\": 6` in tool output: `{text}`"
+    );
+
+    let Some(typed_resp) = responses.get(&4) else {
+        panic!("missing JSON-RPC response for id=4");
+    };
+    let typed_text = typed_resp
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .expect("expected text in typed manifest tools/call response");
+    assert!(
+        typed_text.contains("\"recommended_coherent_count\": 2"),
+        "expected `\"recommended_coherent_count\": 2` in typed manifest response: `{typed_text}`"
+    );
+}
