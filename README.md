@@ -1,6 +1,6 @@
 # decision-dag
 
-Deterministic two-stage Hard and Soft dependency DAG analyzer and option-space pruner for RFCs, ADRs, and multi-decision architectures, available as a Rust library, CLI, and MCP server.
+Deterministic two-stage Hard and Soft dependency DAG analyzer and option-space pruner for RFCs, ADRs, and multi-decision architectures, available as a Rust library, CLI, and self-triggering MCP server.
 
 ## Why decision-dag
 
@@ -8,8 +8,9 @@ Multi-RFC designs and architecture decision suites often couple choices across s
 
 1. **Stage 1: Hard Dependency DAG:** Validates schema references, detects cycles, resolves conditional applicability (`active_when`), and groups decisions into Kahn topological waves.
 2. **Stage 2: Soft Dependency Overlay:** Layers non-blocking preferences and synergies (`soft_requires`, `soft_requires_any`, `soft_synergy`) onto the Hard DAG and extracts soft-coupled clusters.
-3. **Four-Class Independence Ranking:** Classifies each decision (`Strictly Independent`, `Hard-Independent / Soft-Coupled`, `Hard-Foundational`, `Hard-Dependent`, plus `Hard-Intermediate` when a node has both blockers and dependents) so teams can lock unconstrained choices first.
+3. **Starting-Decision Detection & Independence Ranking:** Identifies `free_starts` (`Strictly Independent`), `unblocked_anchors` (`0` hard and `0` soft blockers), and `least_dependent_order`, alongside four independence classes (`Strictly Independent`, `Hard-Independent / Soft-Coupled`, `Hard-Foundational`, `Hard-Dependent`, plus `Hard-Intermediate`) so teams can lock unconstrained choices first.
 4. **Core Profile Projection:** Factors out `Strictly Independent` choices as an exact multiplier and collapses inactive conditional choices to `N/A`, showing the compact core profiles for both `Soft-Coherent` and `Recommended Coherent` sets.
+5. **Self-Triggering MCP Server:** Embeds trigger intents, workflow instructions, edge-direction rules, read-only tool annotations, and the full manifest JSON Schema directly in the MCP protocol metadata so AI assistants discover and invoke it without custom prompt boilerplate.
 
 Algorithmic evaluation eliminates LLM estimation errors because every edge, topological wave, cluster, and valid assignment is derived from exhaustive enumeration and graph traversal.
 
@@ -154,7 +155,15 @@ Add to `~/.config/mcphub/servers.json`:
 - `validate_decision_dag`: Validates manifest structure, option references, and Hard DAG acyclicity. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`.
 - `get_manifest_schema`: Returns the JSON Schema for `DecisionManifest` together with a complete example manifest.
 
-No `AGENTS.md` or `CLAUDE.md` prompt rules are required to use the MCP server; tool descriptions and server instructions carry the workflow, edge-direction rule, and schema directly. If you want agents to invoke it automatically on every multi-decision task without being asked, you can optionally add one generic rule to your `AGENTS.md`:
+### Self-Triggering Zero-Prompt MCP Behavior
+
+`decision-dag mcp` works out of the box with no `AGENTS.md` or `CLAUDE.md` rules required:
+
+- **Intent-matched tool description:** `analyze_decision_dag` advertises multi-RFC, ADR, feature-choice, and 3+ coupled-decision triggers directly in `tools/list`, instructing agents to prefer it over prose estimation.
+- **Built-in workflow and schema:** Server `instructions` and inline JSON Schema definitions provide the two-stage workflow, edge-direction convention (`from` depends on `to`), and `active_when` / `soft_deps` rules in a single round-trip.
+- **Non-intrusive read-only execution:** All tools set `readOnlyHint: true`, allowing editors to run analysis automatically without per-call write confirmation prompts.
+
+If you want strict enforcement across every multi-decision prompt even when the user does not mention dependency analysis, you can optionally add one tool-agnostic rule to your `AGENTS.md`:
 
 ```markdown
 When creating or reviewing multiple RFCs or 3+ coupled architectural choices, run a two-stage Hard + Soft dependency analysis with an available decision-analysis tool instead of estimating in prose, and present independent and least-dependent starting decisions first.
