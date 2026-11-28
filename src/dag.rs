@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use crate::error::DecisionDagError;
 use crate::model::{
     ActiveWhen, DecisionManifest, DecisionReport, DecisionSpec, GraphEdge, HardDep,
-    IndependenceClass, SoftCluster, SoftDep, SoftEdgeDetail,
+    IndependenceClass, SoftCluster, SoftDep, SoftEdgeDetail, StartingDecisions,
 };
 
 /// Validated decision manifest paired with fast lookup indices.
@@ -489,6 +489,7 @@ fn dfs_cycle<'a>(
 
 /// Stage 2 Soft Dependency Layer result.
 pub(crate) struct SoftLayerResult {
+    pub(crate) starting_decisions: StartingDecisions,
     pub(crate) decision_reports: Vec<DecisionReport>,
     pub(crate) soft_clusters: Vec<SoftCluster>,
     pub(crate) soft_graph_edges: Vec<GraphEdge>,
@@ -499,59 +500,94 @@ pub(crate) fn analyze_soft_layer(
     validated: &ValidatedManifest<'_>,
     hard: &HardDagResult,
 ) -> SoftLayerResult {
-    let (soft_neighbors, soft_edge_details, directed_labels) = collect_soft_edges(manifest);
-    let decision_reports = build_decision_reports(manifest, validated, hard, &soft_neighbors);
-    let soft_clusters =
-        extract_soft_clusters(manifest, validated, &soft_neighbors, &soft_edge_details);
-    let soft_graph_edges = collapse_edge_labels(directed_labels);
+    let collected = collect_soft_edges(manifest);
+    let decision_reports = build_decision_reports(manifest, validated, hard, &collected);
+    let starting_decisions = compute_starting_decisions(&decision_reports, validated);
+    let soft_clusters = extract_soft_clusters(
+        manifest,
+        validated,
+        &collected.neighbors,
+        &collected.edge_details,
+    );
+    let soft_graph_edges = collapse_edge_labels(collected.directed_labels);
 
     SoftLayerResult {
+        starting_decisions,
         decision_reports,
         soft_clusters,
         soft_graph_edges,
     }
 }
 
-type SoftEdgesCollected = (
-    HashMap<String, BTreeSet<String>>,
-    Vec<SoftEdgeDetail>,
-    BTreeMap<(String, String), Vec<String>>,
-);
+struct SoftEdgesCollected {
+    neighbors: HashMap<String, BTreeSet<String>>,
+    blockers: HashMap<String, BTreeSet<String>>,
+    dependents: HashMap<String, BTreeSet<String>>,
+    edge_details: Vec<SoftEdgeDetail>,
+    directed_labels: BTreeMap<(String, String), Vec<String>>,
+}
 
-fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
-    let mut soft_neighbors: HashMap<String, BTreeSet<String>> = manifest
-        .decisions
-        .iter()
-        .map(|d| (d.id.clone(), BTreeSet::new()))
-        .collect();
-    let mut soft_edge_details: Vec<SoftEdgeDetail> = Vec::new();
-    let mut directed_labels: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+impl SoftEdgesCollected {
+    fn new(decisions: &[DecisionSpec]) -> Self {
+        let map = || -> HashMap<String, BTreeSet<String>> {
+            decisions
+                .iter()
+                .map(|d| (d.id.clone(), BTreeSet::new()))
+                .collect()
+        };
+        Self {
+            neighbors: map(),
+            blockers: map(),
+            dependents: map(),
+            edge_details: Vec::new(),
+            directed_labels: BTreeMap::new(),
+        }
+    }
 
-    let mut register_soft = |graph_src: &str,
-                             graph_dst: &str,
-                             detail_from: &str,
-                             detail_to: &str,
-                             kind: &str,
-                             when_option: &str,
-                             reason: &str| {
-        if let Some(set) = soft_neighbors.get_mut(detail_from) {
+    #[allow(clippy::too_many_arguments)]
+    fn register(
+        &mut self,
+        graph_src: &str,
+        graph_dst: &str,
+        detail_from: &str,
+        detail_to: &str,
+        is_directed_blocker: bool,
+        kind: &str,
+        when_option: &str,
+        reason: &str,
+    ) {
+        if let Some(set) = self.neighbors.get_mut(detail_from) {
             set.insert(detail_to.to_owned());
         }
-        if let Some(set) = soft_neighbors.get_mut(detail_to) {
+        if let Some(set) = self.neighbors.get_mut(detail_to) {
             set.insert(detail_from.to_owned());
         }
-        directed_labels
+        if is_directed_blocker {
+            if let Some(set) = self.blockers.get_mut(detail_to) {
+                set.insert(detail_from.to_owned());
+            }
+            if let Some(set) = self.dependents.get_mut(detail_from) {
+                set.insert(detail_to.to_owned());
+            }
+        } else if let Some(set) = self.dependents.get_mut(detail_from) {
+            set.insert(detail_to.to_owned());
+        }
+        self.directed_labels
             .entry((graph_src.to_owned(), graph_dst.to_owned()))
             .or_default()
             .push(format!("{kind} ({when_option})"));
-        soft_edge_details.push(SoftEdgeDetail {
+        self.edge_details.push(SoftEdgeDetail {
             from: detail_from.to_owned(),
             to: detail_to.to_owned(),
             kind: kind.to_owned(),
             when_option: when_option.to_owned(),
             reason: reason.to_owned(),
         });
-    };
+    }
+}
+
+fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
+    let mut collected = SoftEdgesCollected::new(&manifest.decisions);
 
     for dep in &manifest.soft_deps {
         match dep {
@@ -562,7 +598,16 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                 reason,
                 ..
             } => {
-                register_soft(to, from, to, from, dep.kind_name(), when_option, reason);
+                collected.register(
+                    to,
+                    from,
+                    to,
+                    from,
+                    true,
+                    dep.kind_name(),
+                    when_option,
+                    reason,
+                );
             }
             SoftDep::SoftRequiresAny {
                 from,
@@ -571,11 +616,12 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                 reason,
             } => {
                 for target in targets {
-                    register_soft(
+                    collected.register(
                         &target.to,
                         from,
                         &target.to,
                         from,
+                        true,
                         dep.kind_name(),
                         when_option,
                         reason,
@@ -590,11 +636,12 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                 ..
             } => {
                 for target in targets {
-                    register_soft(
+                    collected.register(
                         from,
                         &target.to,
                         from,
                         &target.to,
+                        false,
                         dep.kind_name(),
                         when_option,
                         reason,
@@ -604,14 +651,14 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
         }
     }
 
-    (soft_neighbors, soft_edge_details, directed_labels)
+    collected
 }
 
 fn build_decision_reports(
     manifest: &DecisionManifest,
     validated: &ValidatedManifest<'_>,
     hard: &HardDagResult,
-    soft_neighbors: &HashMap<String, BTreeSet<String>>,
+    soft: &SoftEdgesCollected,
 ) -> Vec<DecisionReport> {
     let mut reports: Vec<DecisionReport> = manifest
         .decisions
@@ -622,12 +669,23 @@ fn build_decision_reports(
                 .get(&dec.id)
                 .map(|s| s.iter().cloned().collect::<Vec<_>>())
                 .unwrap_or_default();
+            let soft_blockers = soft
+                .blockers
+                .get(&dec.id)
+                .map(|s| s.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
             let dependents = hard
                 .dependents_of
                 .get(&dec.id)
                 .map(|s| s.iter().cloned().collect::<Vec<_>>())
                 .unwrap_or_default();
-            let softs = soft_neighbors
+            let soft_dependents = soft
+                .dependents
+                .get(&dec.id)
+                .map(|s| s.iter().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            let softs = soft
+                .neighbors
                 .get(&dec.id)
                 .map(|s| s.iter().cloned().collect::<Vec<_>>())
                 .unwrap_or_default();
@@ -647,7 +705,9 @@ fn build_decision_reports(
                 wave: hard.wave_of.get(&dec.id).copied().unwrap_or(0),
                 class,
                 hard_blockers: blockers,
+                soft_blockers,
                 hard_dependents: dependents,
+                soft_dependents,
                 soft_couplings: softs,
                 options: dec.options.clone(),
                 discouraged: dec.discouraged.clone(),
@@ -657,16 +717,80 @@ fn build_decision_reports(
 
     reports.sort_by_key(|r| {
         let is_strict = usize::from(r.class != IndependenceClass::StrictlyIndependent);
-        let fan_out = r.hard_dependents.len() + r.soft_couplings.len();
+        let leverage = r.hard_dependents.len() + r.soft_dependents.len() + r.soft_couplings.len();
         let decl_idx = validated
             .order_index
             .get(r.id.as_str())
             .copied()
             .unwrap_or(usize::MAX);
-        (is_strict, r.wave, usize::MAX - fan_out, decl_idx)
+        (
+            is_strict,
+            r.wave,
+            r.hard_blockers.len(),
+            r.soft_blockers.len(),
+            usize::MAX - leverage,
+            decl_idx,
+        )
     });
 
     reports
+}
+
+fn compute_starting_decisions(
+    reports: &[DecisionReport],
+    validated: &ValidatedManifest<'_>,
+) -> StartingDecisions {
+    let free_starts: Vec<String> = reports
+        .iter()
+        .filter(|r| r.class == IndependenceClass::StrictlyIndependent)
+        .map(|r| r.id.clone())
+        .collect();
+
+    let mut anchors: Vec<&DecisionReport> = reports
+        .iter()
+        .filter(|r| {
+            r.class != IndependenceClass::StrictlyIndependent
+                && r.wave == 0
+                && r.hard_blockers.is_empty()
+                && r.soft_blockers.is_empty()
+        })
+        .collect();
+    anchors.sort_by_key(|r| {
+        let leverage = r.hard_dependents.len() + r.soft_dependents.len();
+        let decl_idx = validated
+            .order_index
+            .get(r.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        (usize::MAX - leverage, decl_idx)
+    });
+    let unblocked_anchors = anchors.into_iter().map(|r| r.id.clone()).collect();
+
+    let mut ordered: Vec<&DecisionReport> = reports.iter().collect();
+    ordered.sort_by_key(|r| {
+        let is_strict = usize::from(r.class != IndependenceClass::StrictlyIndependent);
+        let leverage = r.hard_dependents.len() + r.soft_dependents.len();
+        let decl_idx = validated
+            .order_index
+            .get(r.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        (
+            is_strict,
+            r.hard_blockers.len(),
+            r.soft_blockers.len(),
+            r.wave,
+            usize::MAX - leverage,
+            decl_idx,
+        )
+    });
+    let least_dependent_order = ordered.into_iter().map(|r| r.id.clone()).collect();
+
+    StartingDecisions {
+        free_starts,
+        unblocked_anchors,
+        least_dependent_order,
+    }
 }
 
 fn extract_soft_clusters(

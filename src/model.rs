@@ -254,14 +254,29 @@ pub struct DecisionReport {
     pub class: IndependenceClass,
     /// Upstream hard blockers.
     pub hard_blockers: Vec<String>,
+    /// Directed upstream soft blockers (`soft_requires` / `soft_requires_any` targets).
+    pub soft_blockers: Vec<String>,
     /// Downstream hard dependents.
     pub hard_dependents: Vec<String>,
-    /// Distinct soft-coupled neighbor decision IDs.
+    /// Downstream soft dependents and synergy targets.
+    pub soft_dependents: Vec<String>,
+    /// Distinct soft-coupled neighbor decision IDs (undirected).
     pub soft_couplings: Vec<String>,
     /// Declared options for this decision.
     pub options: Vec<String>,
     /// Declared discouraged options.
     pub discouraged: Vec<String>,
+}
+
+/// Recommended starting decisions ranked by absence of hard and soft blockers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartingDecisions {
+    /// Strictly independent decisions (`0` hard blockers, `0` soft blockers, `0` downstream impact).
+    pub free_starts: Vec<String>,
+    /// Wave-0 decisions with `0` hard blockers and `0` directed soft blockers (excluding `free_starts`).
+    pub unblocked_anchors: Vec<String>,
+    /// All decisions ordered from least constrained (`hard_blockers`, `soft_blockers`, `wave`) to most dependent.
+    pub least_dependent_order: Vec<String>,
 }
 
 /// Summary metrics for combination pruning and independence projection.
@@ -300,6 +315,8 @@ pub struct AnalysisReport {
     pub metrics: AnalysisMetrics,
     /// Decision IDs grouped by Stage 1 Hard DAG wave.
     pub waves: Vec<Vec<String>>,
+    /// Starting-decision recommendations and least-dependent ordering.
+    pub starting_decisions: StartingDecisions,
     /// Per-decision reports sorted by recommended decision order.
     pub decisions: Vec<DecisionReport>,
     /// Hard DAG edges (`upstream -> downstream`) for diagramming.

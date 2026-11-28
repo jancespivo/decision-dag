@@ -112,10 +112,32 @@ fn write_mermaid_section(out: &mut String, report: &AnalysisReport) {
 
 fn write_independence_section(out: &mut String, report: &AnalysisReport) {
     out.push_str("## 3. Decision Independence and Recommended Order\n\n");
-    out.push_str(
-        "| Wave | Decision | RFC | Class | Hard Blockers | Hard Dependents | Soft Couplings |\n",
+    let sd = &report.starting_decisions;
+    let free = join_backticked_or_none(&sd.free_starts);
+    let anchors = join_backticked_or_none(&sd.unblocked_anchors);
+    let order = sd
+        .least_dependent_order
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    push_fmt(
+        out,
+        format_args!("- **Free Starting Decisions (`Strictly Independent`):** {free}\n"),
     );
-    out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
+    push_fmt(
+        out,
+        format_args!("- **Unblocked Anchors (`0` Hard, `0` Soft Blockers):** {anchors}\n"),
+    );
+    push_fmt(
+        out,
+        format_args!("- **Least-Dependent Sequence:** {order}\n\n"),
+    );
+
+    out.push_str(
+        "| Wave | Decision | RFC | Class | Hard Blockers | Soft Blockers | Hard Dependents | Soft Couplings |\n",
+    );
+    out.push_str("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
     for dec in &report.decisions {
         let desc = if dec.label.is_empty() {
             format!("`{}`", dec.id)
@@ -123,13 +145,14 @@ fn write_independence_section(out: &mut String, report: &AnalysisReport) {
             format!("`{}` ({})", dec.id, dec.label)
         };
         let rfc = if dec.rfc.is_empty() { "-" } else { &dec.rfc };
-        let blockers = join_or_none(&dec.hard_blockers);
+        let hard_blockers = join_or_none(&dec.hard_blockers);
+        let soft_blockers = join_or_none(&dec.soft_blockers);
         let dependents = join_or_none(&dec.hard_dependents);
         let softs = join_or_none(&dec.soft_couplings);
         push_fmt(
             out,
             format_args!(
-                "| Wave {} | {desc} | {rfc} | {} | {blockers} | {dependents} | {softs} |\n",
+                "| Wave {} | {desc} | {rfc} | {} | {hard_blockers} | {soft_blockers} | {dependents} | {softs} |\n",
                 dec.wave,
                 dec.class.display_name()
             ),
@@ -280,6 +303,18 @@ fn join_or_none(items: &[String]) -> String {
         String::from("None")
     } else {
         items.join(", ")
+    }
+}
+
+fn join_backticked_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        String::from("None")
+    } else {
+        items
+            .iter()
+            .map(|id| format!("`{id}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 

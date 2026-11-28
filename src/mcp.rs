@@ -22,7 +22,7 @@ Use `decision-dag` whenever designing, reviewing, or presenting multiple RFCs, A
 Workflow:\n\
 1. Encode decisions, discrete options, `hard_deps`, and `soft_deps` into a `DecisionManifest` (call `get_manifest_schema` if you want a full example).\n\
 2. Call `analyze_decision_dag` (passing `manifest`, `manifest_json`, or `manifest_path`).\n\
-3. Present `Strictly Independent` decisions first (zero hard edges and zero soft edges; safe to decide freely in any order), then present the Hard DAG waves, Soft-Coupled clusters, and projected Core Profiles with their strictly independent multiplier.\n\
+3. Present `Strictly Independent` (`free_starts`) decisions first, followed by `unblocked_anchors` (0 hard and 0 soft blockers), `least_dependent_order` / Hard DAG waves, Soft-Coupled clusters, and projected Core Profiles with their strictly independent multiplier.\n\
 \n\
 Critical manifest conventions:\n\
 - Edge direction: in `hard_deps` and `soft_requires`, `from` DEPENDS ON `to` (`to` is the upstream blocker, `from` is the downstream dependent).\n\
@@ -80,7 +80,7 @@ impl DecisionDagMcpServer {
     /// Runs Stage 1 Hard DAG + Stage 2 Soft Overlay analysis and prunes coherent option combinations.
     #[tool(
         name = "analyze_decision_dag",
-        description = "Compute exact 2-stage decision dependencies for multiple RFCs or coupled choices. Stage 1 builds the Hard DAG (topological waves, cycle detection, conditional active_when). Stage 2 overlays Soft dependencies (soft_requires, soft_requires_any, soft_synergy, discouraged), classifies Strictly Independent vs Hard/Soft-coupled decisions, and projects compact Core Profiles. Edge rule: `from` DEPENDS ON upstream `to`. Provide `manifest`, `manifest_json`, or `manifest_path`.",
+        description = "Compute exact 2-stage decision dependencies for multiple RFCs or coupled choices. Stage 1 builds the Hard DAG (topological waves, cycle detection, conditional active_when). Stage 2 overlays Soft dependencies (soft_requires, soft_requires_any, soft_synergy, discouraged), identifies starting decisions (free_starts, unblocked_anchors, least_dependent_order), classifies Strictly Independent vs Hard/Soft-coupled decisions, and projects compact Core Profiles. Edge rule: `from` DEPENDS ON upstream `to`. Provide `manifest`, `manifest_json`, or `manifest_path`.",
         annotations(
             title = "Analyze Decision DAG",
             read_only_hint = true,

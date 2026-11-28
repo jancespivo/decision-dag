@@ -150,7 +150,7 @@ Add to `~/.config/mcphub/servers.json`:
 
 `decision-dag mcp` exposes three tools:
 
-- `analyze_decision_dag`: Runs Stage 1 Hard DAG analysis, Stage 2 Soft Overlay, independence classification, and core profile pruning. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`, optional `format` (`"markdown"` default or `"json"`), and optional `max_combinations`.
+- `analyze_decision_dag`: Runs Stage 1 Hard DAG analysis, Stage 2 Soft Overlay, starting-decision detection (`free_starts`, `unblocked_anchors`, `least_dependent_order`), independence classification, and core profile pruning. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`, optional `format` (`"markdown"` default or `"json"`), and optional `max_combinations`.
 - `validate_decision_dag`: Validates manifest structure, option references, and Hard DAG acyclicity. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`.
 - `get_manifest_schema`: Returns the JSON Schema for `DecisionManifest` together with a complete example manifest.
 

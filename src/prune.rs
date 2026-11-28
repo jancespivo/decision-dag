@@ -103,6 +103,7 @@ pub(crate) fn prune_combination_space(
         title: manifest.title.clone(),
         metrics,
         waves: hard.waves.clone(),
+        starting_decisions: soft.starting_decisions.clone(),
         decisions: soft.decision_reports.clone(),
         hard_graph_edges: hard.hard_graph_edges.clone(),
         soft_graph_edges: soft.soft_graph_edges.clone(),

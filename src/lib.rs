@@ -22,7 +22,7 @@ pub use error::DecisionDagError;
 pub use model::{
     ActiveWhen, AnalysisMetrics, AnalysisReport, DEFAULT_MAX_COMBINATIONS, DecisionManifest,
     DecisionReport, DecisionSpec, GraphEdge, HardDep, IndependenceClass, SoftCluster, SoftDep,
-    SoftEdgeDetail, SoftTarget,
+    SoftEdgeDetail, SoftTarget, StartingDecisions,
 };
 pub use render::render_markdown;
 

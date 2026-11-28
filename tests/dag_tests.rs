@@ -40,8 +40,36 @@ fn modular_ray_tracing_exact_pruning() {
     );
     assert_eq!(report.soft_clusters.len(), 1);
     assert_eq!(report.soft_clusters[0].decisions.len(), 4);
+    assert_eq!(report.starting_decisions.free_starts, vec!["O1", "O2"]);
+    assert_eq!(
+        report.starting_decisions.unblocked_anchors,
+        vec!["G-Choice"]
+    );
+    assert_eq!(
+        report.starting_decisions.least_dependent_order,
+        vec![
+            "O1",
+            "O2",
+            "G-Choice",
+            "D-Choice",
+            "R-Choice",
+            "W-Choice",
+            "F-Choice",
+            "F-Dep-Policy",
+        ]
+    );
+    let w_choice = report
+        .decisions
+        .iter()
+        .find(|d| d.id == "W-Choice")
+        .expect("W-Choice report entry");
+    assert_eq!(w_choice.soft_blockers, vec!["G-Choice", "R-Choice"]);
 
     let markdown = render_markdown(&report);
+    assert!(
+        markdown.contains("Unblocked Anchors"),
+        "expected Unblocked Anchors line in Markdown output"
+    );
     assert!(
         markdown.contains("flowchart TD"),
         "expected Mermaid flowchart in Markdown output"
