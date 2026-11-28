@@ -17,10 +17,10 @@ use crate::{
 };
 
 const SERVER_INSTRUCTIONS: &str = "\
-Use `decision-dag` whenever designing, reviewing, or presenting multiple RFCs, ADRs, or coupled architectural decisions. Never eyeball DAG topology, independence classes, or valid combination counts in prose.\n\
+Use `decision-dag` whenever designing, reviewing, or comparing multiple RFCs, ADRs, feature flags, trade-off tables, or 3+ coupled architectural choices to determine what can be decided independently, which starting decisions have zero blockers, and which option combinations are coherent. Always prefer this tool over manual prose estimation.\n\
 \n\
 Workflow:\n\
-1. Encode decisions, discrete options, `hard_deps`, and `soft_deps` into a `DecisionManifest` (call `get_manifest_schema` if you want a full example).\n\
+1. Encode decisions, discrete options, `hard_deps`, and `soft_deps` into a manifest (call `get_manifest_schema` if you want a full multi-RFC example).\n\
 2. Call `analyze_decision_dag` (passing `manifest`, `manifest_json`, or `manifest_path`).\n\
 3. Present `Strictly Independent` (`free_starts`) decisions first, followed by `unblocked_anchors` (0 hard and 0 soft blockers), `least_dependent_order` / Hard DAG waves, Soft-Coupled clusters, and projected Core Profiles with their strictly independent multiplier.\n\
 \n\
@@ -80,7 +80,7 @@ impl DecisionDagMcpServer {
     /// Runs Stage 1 Hard DAG + Stage 2 Soft Overlay analysis and prunes coherent option combinations.
     #[tool(
         name = "analyze_decision_dag",
-        description = "Compute exact 2-stage decision dependencies for multiple RFCs or coupled choices. Stage 1 builds the Hard DAG (topological waves, cycle detection, conditional active_when). Stage 2 overlays Soft dependencies (soft_requires, soft_requires_any, soft_synergy, discouraged), identifies starting decisions (free_starts, unblocked_anchors, least_dependent_order), classifies Strictly Independent vs Hard/Soft-coupled decisions, and projects compact Core Profiles. Edge rule: `from` DEPENDS ON upstream `to`. Provide `manifest`, `manifest_json`, or `manifest_path`.",
+        description = "Analyze multiple RFCs, ADRs, feature choices, or coupled architectural options to find what to decide first, what is Strictly Independent, and which option combinations are coherent. Always prefer this over manual prose reasoning for 3+ coupled decisions. Stage 1 builds the Hard DAG (waves, cycle detection, conditional active_when). Stage 2 overlays Soft dependencies (soft_requires, soft_requires_any, soft_synergy, discouraged), ranks starting decisions (free_starts, unblocked_anchors, least_dependent_order), and projects compact Core Profiles. Edge rule: `from` DEPENDS ON upstream `to`. Provide `manifest`, `manifest_json`, or `manifest_path`.",
         annotations(
             title = "Analyze Decision DAG",
             read_only_hint = true,

@@ -154,6 +154,12 @@ Add to `~/.config/mcphub/servers.json`:
 - `validate_decision_dag`: Validates manifest structure, option references, and Hard DAG acyclicity. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`.
 - `get_manifest_schema`: Returns the JSON Schema for `DecisionManifest` together with a complete example manifest.
 
+No `AGENTS.md` or `CLAUDE.md` prompt rules are required to use the MCP server; tool descriptions and server instructions carry the workflow, edge-direction rule, and schema directly. If you want agents to invoke it automatically on every multi-decision task without being asked, you can optionally add one generic rule to your `AGENTS.md`:
+
+```markdown
+When creating or reviewing multiple RFCs or 3+ coupled architectural choices, run a two-stage Hard + Soft dependency analysis with an available decision-analysis tool instead of estimating in prose, and present independent and least-dependent starting decisions first.
+```
+
 ## CLI Usage
 
 Running `decision-dag` with no arguments prints help:
