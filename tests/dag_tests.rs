@@ -215,8 +215,12 @@ fn cli_schema_and_markdown_succeed() {
         "expected Unblocked Anchors line in Markdown output"
     );
     assert!(
-        markdown.contains("flowchart TD"),
-        "expected Mermaid flowchart in Markdown output"
+        !markdown.contains("flowchart TD") && !markdown.contains("```mermaid"),
+        "expected Mermaid diagram to be omitted from Markdown output"
+    );
+    assert!(
+        markdown.contains("when F1b") && markdown.contains("active if F1b"),
+        "expected hard-edge triggers to be preserved in Markdown output"
     );
     assert!(
         markdown.contains("Strictly Independent"),
@@ -289,10 +293,19 @@ fn cli_analyze_example_succeeds() {
     );
     assert_eq!(
         parsed
-            .get("core_profile_columns")
+            .get("metrics")
+            .and_then(|m| m.get("core_decision_ids"))
             .and_then(serde_json::Value::as_array)
             .map(Vec::len),
         Some(6)
+    );
+    assert!(
+        parsed.get("core_profile_columns").is_none(),
+        "expected `core_profile_columns` to be omitted in compact JSON"
+    );
+    assert!(
+        parsed.get("soft_coherent_core_profiles").is_none(),
+        "expected `soft_coherent_core_profiles` (> 32 rows) to be omitted in compact JSON"
     );
     assert_eq!(
         parsed
@@ -337,6 +350,7 @@ fn mcp_stdio_initialize_list_and_call_tool() {
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"analyze_decision_dag","arguments":{"manifest":{"title":"Inline Typed Test","decisions":[{"id":"A","options":["A1","A2"]},{"id":"B","options":["B1"]}]},"format":"json"}}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"analyze_decision_dag","arguments":{"manifest_path":"examples/modular-ray-tracing.dag.json","format":"json","detail":"full"}}}"#,
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_manifest_schema","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_manifest_schema","arguments":{"include_schema":true}}}"#,
     ];
 
     for line in requests {
@@ -352,7 +366,7 @@ fn mcp_stdio_initialize_list_and_call_tool() {
     let mut responses: HashMap<u64, serde_json::Value> = HashMap::new();
     let mut line_buf = String::new();
 
-    while responses.len() < 6 {
+    while responses.len() < 7 {
         line_buf.clear();
         let Ok(bytes) = reader.read_line(&mut line_buf) else {
             panic!("failed reading line from MCP stdout");
@@ -477,7 +491,38 @@ fn mcp_stdio_initialize_list_and_call_tool() {
     );
     assert_eq!(
         compact_json
-            .get("core_profile_columns")
+            .get("metrics")
+            .and_then(|m| m.get("core_decision_ids"))
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(6)
+    );
+    assert!(
+        compact_json.get("waves").is_none(),
+        "expected `waves` to be omitted in compact mode"
+    );
+    assert!(
+        compact_json.get("soft_graph_edges").is_none(),
+        "expected `soft_graph_edges` to be omitted in compact mode"
+    );
+    assert!(
+        compact_json.get("core_profile_columns").is_none(),
+        "expected `core_profile_columns` to be omitted in compact mode"
+    );
+    assert!(
+        compact_json.get("soft_coherent_core_profiles").is_none(),
+        "expected `soft_coherent_core_profiles` (> 32 rows) to be omitted in compact mode"
+    );
+    assert!(
+        compact_json.get("soft_coherent_assignments").is_none(),
+        "expected `soft_coherent_assignments` to be omitted in compact mode"
+    );
+    assert_eq!(
+        compact_json
+            .get("soft_clusters")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|clusters| clusters.first())
+            .and_then(|cluster| cluster.get("edges"))
             .and_then(serde_json::Value::as_array)
             .map(Vec::len),
         Some(6)
@@ -496,17 +541,6 @@ fn mcp_stdio_initialize_list_and_call_tool() {
             "expected 6 columns in compact core profile row: {row}"
         );
     }
-    assert_eq!(
-        compact_json
-            .get("soft_coherent_core_profiles")
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len),
-        Some(172)
-    );
-    assert!(
-        compact_json.get("soft_coherent_assignments").is_none(),
-        "expected `soft_coherent_assignments` to be omitted in compact mode"
-    );
 
     let Some(typed_resp) = responses.get(&4) else {
         panic!("missing JSON-RPC response for id=4");
@@ -531,6 +565,13 @@ fn mcp_stdio_initialize_list_and_call_tool() {
             .and_then(serde_json::Value::as_u64),
         Some(2)
     );
+    assert_eq!(
+        typed_json
+            .get("soft_coherent_core_profiles")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
 
     let Some(full_resp) = responses.get(&5) else {
         panic!("missing JSON-RPC response for id=5");
@@ -550,6 +591,13 @@ fn mcp_stdio_initialize_list_and_call_tool() {
     };
     assert_eq!(
         full_json
+            .get("soft_coherent_core_profiles")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(172)
+    );
+    assert_eq!(
+        full_json
             .get("recommended_coherent_assignments")
             .and_then(serde_json::Value::as_array)
             .map(Vec::len),
@@ -563,8 +611,49 @@ fn mcp_stdio_initialize_list_and_call_tool() {
         Some(688)
     );
 
-    let Some(schema_resp) = responses.get(&6) else {
+    let Some(schema_default_resp) = responses.get(&6) else {
         panic!("missing JSON-RPC response for id=6");
+    };
+    let Some(schema_default_text) = schema_default_resp
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        panic!(
+            "expected text in default get_manifest_schema tools/call response: {schema_default_resp}"
+        );
+    };
+    assert!(
+        schema_default_text.starts_with("Example manifest:"),
+        "expected default get_manifest_schema response to start with `Example manifest:`: `{schema_default_text}`"
+    );
+    assert!(
+        !schema_default_text.contains("\"$schema\""),
+        "expected default get_manifest_schema response to omit JSON Schema: `{schema_default_text}`"
+    );
+    let default_example_json = schema_default_text
+        .trim_start_matches("Example manifest:\n```json\n")
+        .trim_end()
+        .trim_end_matches("```")
+        .trim();
+    let Ok(default_example_manifest) =
+        serde_json::from_str::<DecisionManifest>(default_example_json)
+    else {
+        panic!(
+            "expected valid DecisionManifest example in id=6 response: `{default_example_json}`"
+        );
+    };
+    if let Err(err) = decision_dag::validate_manifest(&default_example_manifest) {
+        panic!(
+            "compact example manifest from default get_manifest_schema failed validation: {err}"
+        );
+    }
+
+    let Some(schema_resp) = responses.get(&7) else {
+        panic!("missing JSON-RPC response for id=7");
     };
     let Some(schema_text) = schema_resp
         .get("result")
@@ -579,10 +668,10 @@ fn mcp_stdio_initialize_list_and_call_tool() {
     let Some((schema_part, example_part)) =
         schema_text.split_once("\n\nExample manifest:\n```json\n")
     else {
-        panic!("expected schema and fenced JSON example in id=6 response: `{schema_text}`");
+        panic!("expected schema and fenced JSON example in id=7 response: `{schema_text}`");
     };
     let Ok(schema_json) = serde_json::from_str::<serde_json::Value>(schema_part) else {
-        panic!("expected valid JSON schema in id=6 response: `{schema_part}`");
+        panic!("expected valid JSON schema in id=7 response: `{schema_part}`");
     };
     assert_eq!(
         schema_json.get("title").and_then(serde_json::Value::as_str),
@@ -590,7 +679,7 @@ fn mcp_stdio_initialize_list_and_call_tool() {
     );
     let example_json = example_part.trim_end().trim_end_matches("```").trim();
     let Ok(example_manifest) = serde_json::from_str::<DecisionManifest>(example_json) else {
-        panic!("expected valid DecisionManifest example in id=6 response: `{example_json}`");
+        panic!("expected valid DecisionManifest example in id=7 response: `{example_json}`");
     };
     if let Err(err) = decision_dag::validate_manifest(&example_manifest) {
         panic!("compact example manifest from get_manifest_schema failed validation: {err}");

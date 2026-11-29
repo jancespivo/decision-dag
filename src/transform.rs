@@ -1,12 +1,13 @@
 //! Boundary DTOs, manifest loading traits, JSON Schema generation, and report transforms.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use decision_dag::model::{
     ActiveWhen, AnalysisMetrics, AnalysisReport, DecisionManifest, DecisionReport, DecisionSpec,
-    HardDep, HardEdgeTrigger, IndependenceClass, SoftDep, SoftDepKind, SoftEdgeTrigger, SoftTarget,
-    StartingDecisions,
+    HardDep, HardEdgeTrigger, IndependenceClass, SoftDep, SoftDepKind, SoftEdgeDetail,
+    SoftEdgeTrigger, SoftTarget, StartingDecisions,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -337,14 +338,17 @@ pub const COMPACT_EXAMPLE_MANIFEST: &str = r#"{
   ]
 }"#;
 
+/// Maximum number of soft-coherent core profile rows included in Markdown and compact JSON output.
+pub const MAX_SOFT_PROFILE_ROWS: usize = 32;
+
 /// Level of detail emitted by JSON report transforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportDetail {
-    /// Lossless compact representation: omits Cartesian-expanded assignment maps and encodes core profiles as rows aligned to `metrics.core_decision_ids`.
+    /// Compact representation: omits redundant fields (`waves`, `soft_graph_edges`), Cartesian-expanded assignment maps, and `> 32`-row `soft_coherent_core_profiles`, groups cluster edges, and encodes core profiles as rows aligned to `metrics.core_decision_ids`.
     #[default]
     Compact,
-    /// Full representation including expanded `soft_coherent_assignments` and `recommended_coherent_assignments` key-value maps.
+    /// Full representation including all fields and expanded `soft_coherent_assignments` and `recommended_coherent_assignments` key-value maps.
     Full,
 }
 
@@ -357,7 +361,7 @@ pub trait ReportTransform {
     fn transform(&self, report: &AnalysisReport) -> Result<Self::Output, TransformError>;
 }
 
-/// Transforms an [`AnalysisReport`] into Markdown with an embedded Mermaid diagram.
+/// Transforms an [`AnalysisReport`] into Markdown.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MarkdownTransform;
 
@@ -408,7 +412,7 @@ impl ReportTransform for JsonTransform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputFormat {
-    /// Human-readable Markdown report with embedded Mermaid dependency graph.
+    /// Human-readable Markdown report.
     #[serde(alias = "md")]
     Markdown,
     /// Structured JSON serialization of [`AnalysisReport`].
@@ -482,38 +486,81 @@ pub fn format_soft_triggers(triggers: &[SoftEdgeTrigger]) -> String {
         .join("; ")
 }
 
+/// Grouped soft cluster edge sharing `(kind, when_option, reason)`.
+pub struct GroupedClusterEdge<'a> {
+    /// Soft dependency rule kind.
+    pub kind: SoftDepKind,
+    /// Triggering option on source decisions.
+    pub when_option: &'a str,
+    /// Rationale for this rule.
+    pub reason: &'a str,
+    /// Distinct source decision IDs in first-seen order.
+    pub froms: Vec<&'a str>,
+    /// Distinct target decision IDs in first-seen order.
+    pub tos: Vec<&'a str>,
+}
+
+/// Groups cluster edges sharing `(kind, when_option, reason)` in first-seen order.
+#[must_use]
+pub fn group_cluster_edges(edges: &[SoftEdgeDetail]) -> Vec<GroupedClusterEdge<'_>> {
+    let mut group_indices: HashMap<(SoftDepKind, &str, &str), usize> = HashMap::new();
+    let mut groups: Vec<GroupedClusterEdge<'_>> = Vec::new();
+    for edge in edges {
+        let key = (edge.kind, edge.when_option.as_str(), edge.reason.as_str());
+        let idx = match group_indices.entry(key) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let idx = groups.len();
+                entry.insert(idx);
+                groups.push(GroupedClusterEdge {
+                    kind: edge.kind,
+                    when_option: edge.when_option.as_str(),
+                    reason: edge.reason.as_str(),
+                    froms: Vec::new(),
+                    tos: Vec::new(),
+                });
+                idx
+            }
+        };
+        if let Some(group) = groups.get_mut(idx) {
+            if !group.froms.contains(&edge.from.as_str()) {
+                group.froms.push(edge.from.as_str());
+            }
+            if !group.tos.contains(&edge.to.as_str()) {
+                group.tos.push(edge.to.as_str());
+            }
+        }
+    }
+    groups
+}
+
 #[derive(Serialize)]
 struct CompactAnalysisReportDto<'a> {
     title: &'a str,
     metrics: &'a AnalysisMetrics,
-    waves: &'a [Vec<String>],
     starting_decisions: &'a StartingDecisions,
     decisions: Vec<DecisionReportDto<'a>>,
     hard_graph_edges: Vec<GraphEdgeDto<'a>>,
-    soft_graph_edges: Vec<GraphEdgeDto<'a>>,
-    soft_clusters: Vec<SoftClusterDto<'a>>,
-    core_profile_columns: &'a [String],
-    soft_coherent_core_profiles: Vec<Vec<&'a str>>,
+    soft_clusters: Vec<CompactSoftClusterDto<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soft_coherent_core_profiles: Option<Vec<Vec<&'a str>>>,
     recommended_core_profiles: Vec<Vec<&'a str>>,
 }
 
 impl<'a> CompactAnalysisReportDto<'a> {
     fn from_report(report: &'a AnalysisReport) -> Self {
         let core_ids = &report.metrics.core_decision_ids;
+        let soft_coherent_core_profiles = (report.soft_coherent_core_profiles.len()
+            <= MAX_SOFT_PROFILE_ROWS)
+            .then(|| map_profile_rows(core_ids, &report.soft_coherent_core_profiles));
         Self {
             title: &report.title,
             metrics: &report.metrics,
-            waves: &report.waves,
             starting_decisions: &report.starting_decisions,
             decisions: map_decisions(&report.decisions),
             hard_graph_edges: map_hard_edges(report),
-            soft_graph_edges: map_soft_edges(report),
-            soft_clusters: map_soft_clusters(report),
-            core_profile_columns: core_ids,
-            soft_coherent_core_profiles: map_profile_rows(
-                core_ids,
-                &report.soft_coherent_core_profiles,
-            ),
+            soft_clusters: map_compact_soft_clusters(report),
+            soft_coherent_core_profiles,
             recommended_core_profiles: map_profile_rows(
                 core_ids,
                 &report.recommended_core_profiles,
@@ -588,6 +635,27 @@ fn map_soft_edges(report: &AnalysisReport) -> Vec<GraphEdgeDto<'_>> {
             from: &edge.from,
             to: &edge.to,
             label: format_soft_triggers(&edge.triggers),
+        })
+        .collect()
+}
+
+fn map_compact_soft_clusters(report: &AnalysisReport) -> Vec<CompactSoftClusterDto<'_>> {
+    report
+        .soft_clusters
+        .iter()
+        .map(|cluster| CompactSoftClusterDto {
+            cluster_id: cluster.cluster_id,
+            decisions: &cluster.decisions,
+            edges: group_cluster_edges(&cluster.edges)
+                .into_iter()
+                .map(|group| CompactSoftEdgeDto {
+                    froms: group.froms,
+                    tos: group.tos,
+                    kind: soft_dep_kind_name(group.kind),
+                    when_option: group.when_option,
+                    reason: group.reason,
+                })
+                .collect(),
         })
         .collect()
 }
@@ -669,6 +737,22 @@ struct GraphEdgeDto<'a> {
     from: &'a str,
     to: &'a str,
     label: String,
+}
+
+#[derive(Serialize)]
+struct CompactSoftClusterDto<'a> {
+    cluster_id: usize,
+    decisions: &'a [String],
+    edges: Vec<CompactSoftEdgeDto<'a>>,
+}
+
+#[derive(Serialize)]
+struct CompactSoftEdgeDto<'a> {
+    froms: Vec<&'a str>,
+    tos: Vec<&'a str>,
+    kind: &'static str,
+    when_option: &'a str,
+    reason: &'a str,
 }
 
 #[derive(Serialize)]

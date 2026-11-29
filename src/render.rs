@@ -1,23 +1,21 @@
-//! Deterministic Markdown + Mermaid rendering for [`AnalysisReport`].
+//! Deterministic Markdown rendering for [`AnalysisReport`].
 
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use decision_dag::model::{AnalysisReport, SoftDepKind};
+use decision_dag::model::AnalysisReport;
 
 use crate::transform::{
-    format_hard_triggers, format_soft_triggers, independence_display_name, soft_dep_kind_name,
+    MAX_SOFT_PROFILE_ROWS, format_hard_triggers, group_cluster_edges, independence_display_name,
+    soft_dep_kind_name,
 };
-
-const MAX_MARKDOWN_SOFT_PROFILE_ROWS: usize = 32;
 
 fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
     out.write_fmt(args)
         .unwrap_or_else(|err| unreachable!("writing to in-memory String cannot fail: {err}"));
 }
 
-/// Renders an [`AnalysisReport`] as structured Markdown with an embedded Mermaid diagram.
+/// Renders an [`AnalysisReport`] as structured Markdown.
 #[must_use]
 pub fn render_markdown(report: &AnalysisReport) -> String {
     let mut out = String::with_capacity(4096);
@@ -25,7 +23,6 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
 
     push_fmt(&mut out, format_args!("# {}\n\n", report.title));
     write_summary_section(&mut out, report, &mult_expr);
-    write_mermaid_section(&mut out, report);
     write_independence_section(&mut out, report);
     write_clusters_section(&mut out, report);
     write_profiles_section(&mut out, report, &mult_expr);
@@ -80,45 +77,8 @@ fn write_summary_section(out: &mut String, report: &AnalysisReport, mult_expr: &
     );
 }
 
-fn write_mermaid_section(out: &mut String, report: &AnalysisReport) {
-    out.push_str("## 2. Hard and Soft Dependency Graph\n\n");
-    out.push_str("```mermaid\n");
-    out.push_str("flowchart TD\n");
-    for dec in &report.decisions {
-        let node_id = mermaid_node_id(&dec.id);
-        let scope = if dec.rfc.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", dec.rfc)
-        };
-        let label = if dec.label.is_empty() {
-            format!("{}{scope}", dec.id)
-        } else {
-            format!("{}{scope}: {}", dec.id, dec.label)
-        };
-        let safe_label = label.replace('"', "'");
-        push_fmt(out, format_args!("    {node_id}[\"{safe_label}\"]\n"));
-    }
-    for edge in &report.hard_graph_edges {
-        let src = mermaid_node_id(&edge.from);
-        let dst = mermaid_node_id(&edge.to);
-        let lbl = format_hard_triggers(&edge.triggers).replace('"', "'");
-        push_fmt(out, format_args!("    {src} -->|\"{lbl}\"| {dst}\n"));
-    }
-    for edge in &report.soft_graph_edges {
-        let src = mermaid_node_id(&edge.from);
-        let dst = mermaid_node_id(&edge.to);
-        let lbl = format_soft_triggers(&edge.triggers).replace('"', "'");
-        push_fmt(out, format_args!("    {src} -.->|\"{lbl}\"| {dst}\n"));
-    }
-    out.push_str("```\n\n");
-    out.push_str(
-        "Solid arrows (`-->`) mark Hard DAG edges. Dashed arrows (`-.->`) mark Soft Dependency edges.\n\n",
-    );
-}
-
 fn write_independence_section(out: &mut String, report: &AnalysisReport) {
-    out.push_str("## 3. Decision Independence and Recommended Order\n\n");
+    out.push_str("## 2. Decision Independence and Recommended Order\n\n");
     let sd = &report.starting_decisions;
     let free = join_backticked_or_none(&sd.free_starts);
     let anchors = join_backticked_or_none(&sd.unblocked_anchors);
@@ -166,18 +126,22 @@ fn write_independence_section(out: &mut String, report: &AnalysisReport) {
         );
     }
     out.push('\n');
-}
 
-struct EdgeGroup<'a> {
-    kind: SoftDepKind,
-    when_option: &'a str,
-    reason: &'a str,
-    froms: Vec<&'a str>,
-    tos: Vec<&'a str>,
+    if !report.hard_graph_edges.is_empty() {
+        out.push_str("**Hard Dependency Edges:**\n");
+        for edge in &report.hard_graph_edges {
+            let lbl = format_hard_triggers(&edge.triggers);
+            push_fmt(
+                out,
+                format_args!("- `{}` -> `{}` ({lbl})\n", edge.from, edge.to),
+            );
+        }
+        out.push('\n');
+    }
 }
 
 fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
-    out.push_str("## 4. Soft-Coupled Clusters\n\n");
+    out.push_str("## 3. Soft-Coupled Clusters\n\n");
     if report.soft_clusters.is_empty() {
         out.push_str("None.\n\n");
         return;
@@ -199,36 +163,7 @@ fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
             ),
         );
 
-        let mut group_indices: HashMap<(SoftDepKind, &str, &str), usize> = HashMap::new();
-        let mut groups: Vec<EdgeGroup<'_>> = Vec::new();
-        for edge in &cluster.edges {
-            let key = (edge.kind, edge.when_option.as_str(), edge.reason.as_str());
-            let idx = match group_indices.entry(key) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let idx = groups.len();
-                    entry.insert(idx);
-                    groups.push(EdgeGroup {
-                        kind: edge.kind,
-                        when_option: edge.when_option.as_str(),
-                        reason: edge.reason.as_str(),
-                        froms: Vec::new(),
-                        tos: Vec::new(),
-                    });
-                    idx
-                }
-            };
-            if let Some(group) = groups.get_mut(idx) {
-                if !group.froms.contains(&edge.from.as_str()) {
-                    group.froms.push(edge.from.as_str());
-                }
-                if !group.tos.contains(&edge.to.as_str()) {
-                    group.tos.push(edge.to.as_str());
-                }
-            }
-        }
-
-        for group in groups {
+        for group in group_cluster_edges(&cluster.edges) {
             let froms = join_backticked_strs(&group.froms);
             let tos = join_backticked_strs(&group.tos);
             let reason = if group.reason.is_empty() {
@@ -251,7 +186,7 @@ fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
 
 fn write_profiles_section(out: &mut String, report: &AnalysisReport, mult_expr: &str) {
     let m = &report.metrics;
-    out.push_str("## 5. Recommended Coherent Core Profiles\n\n");
+    out.push_str("## 4. Recommended Coherent Core Profiles\n\n");
     push_fmt(
         out,
         format_args!(
@@ -263,7 +198,7 @@ fn write_profiles_section(out: &mut String, report: &AnalysisReport, mult_expr: 
     write_profile_table(out, &m.core_decision_ids, &report.recommended_core_profiles);
     out.push('\n');
 
-    out.push_str("## 6. All Soft-Coherent Core Profiles\n\n");
+    out.push_str("## 5. All Soft-Coherent Core Profiles\n\n");
     push_fmt(
         out,
         format_args!(
@@ -273,7 +208,7 @@ fn write_profiles_section(out: &mut String, report: &AnalysisReport, mult_expr: 
             m.soft_coherent_count
         ),
     );
-    if report.soft_coherent_core_profiles.len() <= MAX_MARKDOWN_SOFT_PROFILE_ROWS {
+    if report.soft_coherent_core_profiles.len() <= MAX_SOFT_PROFILE_ROWS {
         write_profile_table(
             out,
             &m.core_decision_ids,
@@ -283,7 +218,7 @@ fn write_profiles_section(out: &mut String, report: &AnalysisReport, mult_expr: 
         push_fmt(
             out,
             format_args!(
-                "Table omitted because {} rows exceed the {MAX_MARKDOWN_SOFT_PROFILE_ROWS}-row Markdown display limit. Use JSON format to inspect all profiles.\n",
+                "Table omitted because {} rows exceed the {MAX_SOFT_PROFILE_ROWS}-row Markdown display limit. Use JSON format with detail: \"full\" to inspect all profiles.\n",
                 report.soft_coherent_core_profiles.len()
             ),
         );
@@ -372,10 +307,4 @@ fn join_backticked_strs(items: &[&str]) -> String {
         .map(|id| format!("`{id}`"))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn mermaid_node_id(raw: &str) -> String {
-    raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
 }

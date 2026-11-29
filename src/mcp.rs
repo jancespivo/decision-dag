@@ -45,10 +45,10 @@ pub struct AnalyzeRequest {
     /// Filesystem path to a `*.dag.json` manifest file. Used when `manifest` and `manifest_json` are omitted.
     #[serde(default)]
     pub manifest_path: Option<String>,
-    /// Output format: `"markdown"` (default, includes Mermaid DAG and Core Profiles table) or `"json"` (structured `AnalysisReport`).
+    /// Output format: `"markdown"` (default, structured tables and Core Profiles) or `"json"` (structured `AnalysisReport`).
     #[serde(default)]
     pub format: Option<OutputFormat>,
-    /// Detail level for `"json"` output: `"compact"` (default, omits Cartesian-expanded assignments and formats core profiles as tabular rows) or `"full"` (includes expanded assignments).
+    /// Detail level for `"json"` output: `"compact"` (default, omits redundant `waves`/`soft_graph_edges`, Cartesian-expanded assignments, and `> 32`-row `soft_coherent_core_profiles`, groups cluster edges, and encodes core profiles as rows aligned to `metrics.core_decision_ids`) or `"full"` (includes all fields and expanded assignments).
     #[serde(default)]
     pub detail: Option<ReportDetail>,
     /// Maximum raw Cartesian combinations permitted before aborting (default: 200000).
@@ -68,6 +68,14 @@ pub struct ValidateRequest {
     /// Filesystem path to a `*.dag.json` manifest file. Used when `manifest` and `manifest_json` are omitted.
     #[serde(default)]
     pub manifest_path: Option<String>,
+}
+
+/// Input parameters for `get_manifest_schema`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SchemaRequest {
+    /// Include the full Draft 2020-12 JSON Schema in addition to the example manifest (default: `false`; the full schema is already advertised in tool input schemas).
+    #[serde(default)]
+    pub include_schema: Option<bool>,
 }
 
 /// `rmcp` stdio MCP server handler for `decision-dag`.
@@ -165,10 +173,10 @@ impl DecisionDagMcpServer {
         }
     }
 
-    /// Returns the JSON Schema and a compact example for constructing a `DecisionManifest`.
+    /// Returns a compact multi-RFC example (and optionally the full JSON Schema) for constructing a `DecisionManifest`.
     #[tool(
         name = "get_manifest_schema",
-        description = "Return the full JSON Schema and a complete multi-RFC example manifest for constructing inputs to analyze_decision_dag and validate_decision_dag.",
+        description = "Return a complete multi-RFC example manifest for constructing inputs to analyze_decision_dag and validate_decision_dag (set include_schema: true to also include the full Draft 2020-12 JSON Schema, which is already advertised in tool input schemas).",
         annotations(
             title = "Get Decision Manifest Schema",
             read_only_hint = true,
@@ -177,12 +185,18 @@ impl DecisionDagMcpServer {
             open_world_hint = false
         )
     )]
-    async fn get_manifest_schema(&self) -> Result<CallToolResult, ErrorData> {
-        let schema = manifest_json_schema(false).map_err(|err| {
-            ErrorData::internal_error(format!("failed to generate schema: {err}"), None)
-        })?;
-        let payload =
-            format!("{schema}\n\nExample manifest:\n```json\n{COMPACT_EXAMPLE_MANIFEST}\n```");
+    async fn get_manifest_schema(
+        &self,
+        Parameters(req): Parameters<SchemaRequest>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let payload = if req.include_schema.unwrap_or(false) {
+            let schema = manifest_json_schema(false).map_err(|err| {
+                ErrorData::internal_error(format!("failed to generate schema: {err}"), None)
+            })?;
+            format!("{schema}\n\nExample manifest:\n```json\n{COMPACT_EXAMPLE_MANIFEST}\n```")
+        } else {
+            format!("Example manifest:\n```json\n{COMPACT_EXAMPLE_MANIFEST}\n```")
+        };
         Ok(CallToolResult::success(vec![ContentBlock::text(payload)]))
     }
 }
