@@ -1,9 +1,10 @@
 //! Deterministic Markdown + Mermaid rendering for [`AnalysisReport`].
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 
-use decision_dag::model::AnalysisReport;
+use decision_dag::model::{AnalysisReport, SoftDepKind};
 
 use crate::transform::{
     format_hard_triggers, format_soft_triggers, independence_display_name, soft_dep_kind_name,
@@ -167,6 +168,14 @@ fn write_independence_section(out: &mut String, report: &AnalysisReport) {
     out.push('\n');
 }
 
+struct EdgeGroup<'a> {
+    kind: SoftDepKind,
+    when_option: &'a str,
+    reason: &'a str,
+    froms: Vec<&'a str>,
+    tos: Vec<&'a str>,
+}
+
 fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
     out.push_str("## 4. Soft-Coupled Clusters\n\n");
     if report.soft_clusters.is_empty() {
@@ -189,20 +198,50 @@ fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
                 cluster.decisions.len()
             ),
         );
+
+        let mut group_indices: HashMap<(SoftDepKind, &str, &str), usize> = HashMap::new();
+        let mut groups: Vec<EdgeGroup<'_>> = Vec::new();
         for edge in &cluster.edges {
-            let reason = if edge.reason.is_empty() {
+            let key = (edge.kind, edge.when_option.as_str(), edge.reason.as_str());
+            let idx = match group_indices.entry(key) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let idx = groups.len();
+                    entry.insert(idx);
+                    groups.push(EdgeGroup {
+                        kind: edge.kind,
+                        when_option: edge.when_option.as_str(),
+                        reason: edge.reason.as_str(),
+                        froms: Vec::new(),
+                        tos: Vec::new(),
+                    });
+                    idx
+                }
+            };
+            if let Some(group) = groups.get_mut(idx) {
+                if !group.froms.contains(&edge.from.as_str()) {
+                    group.froms.push(edge.from.as_str());
+                }
+                if !group.tos.contains(&edge.to.as_str()) {
+                    group.tos.push(edge.to.as_str());
+                }
+            }
+        }
+
+        for group in groups {
+            let froms = join_backticked_strs(&group.froms);
+            let tos = join_backticked_strs(&group.tos);
+            let reason = if group.reason.is_empty() {
                 String::new()
             } else {
-                format!(": {}", edge.reason)
+                format!(": {}", group.reason)
             };
             push_fmt(
                 out,
                 format_args!(
-                    "  - `{}` -> `{}` (`{}` on `{}`{reason})\n",
-                    edge.from,
-                    edge.to,
-                    soft_dep_kind_name(edge.kind),
-                    edge.when_option
+                    "  - {froms} -> {tos} (`{}` on `{}`{reason})\n",
+                    soft_dep_kind_name(group.kind),
+                    group.when_option
                 ),
             );
         }
@@ -325,6 +364,14 @@ fn join_backticked_or_none(items: &[String]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+fn join_backticked_strs(items: &[&str]) -> String {
+    items
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn mermaid_node_id(raw: &str) -> String {

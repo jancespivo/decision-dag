@@ -13,7 +13,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use decision_dag::{DEFAULT_MAX_COMBINATIONS, analyze_manifest, validate_manifest};
 
 use crate::transform::{
-    FilePathSource, ManifestSource, OutputFormat, ReportTransform, manifest_json_schema,
+    FilePathSource, JsonTransform, ManifestSource, MarkdownTransform, ReportDetail,
+    ReportTransform, manifest_json_schema,
 };
 
 /// Two-stage Hard + Soft dependency DAG analyzer for RFCs and architectural decisions.
@@ -33,6 +34,9 @@ enum Commands {
         /// Output format (`md` or `json`).
         #[arg(long, value_enum, default_value_t = CliFormat::Md)]
         format: CliFormat,
+        /// Detail level for JSON output (`compact` or `full`).
+        #[arg(long, value_enum, default_value_t = CliDetail::Compact)]
+        detail: CliDetail,
         /// Maximum raw Cartesian combinations permitted before aborting.
         #[arg(long, default_value_t = DEFAULT_MAX_COMBINATIONS)]
         max_combinations: usize,
@@ -55,11 +59,17 @@ enum CliFormat {
     Json,
 }
 
-impl From<CliFormat> for OutputFormat {
-    fn from(value: CliFormat) -> Self {
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliDetail {
+    Compact,
+    Full,
+}
+
+impl From<CliDetail> for ReportDetail {
+    fn from(value: CliDetail) -> Self {
         match value {
-            CliFormat::Md => Self::Markdown,
-            CliFormat::Json => Self::Json,
+            CliDetail::Compact => Self::Compact,
+            CliDetail::Full => Self::Full,
         }
     }
 }
@@ -80,12 +90,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Commands::Analyze {
             manifest,
             format,
+            detail,
             max_combinations,
         } => {
             let loaded = FilePathSource(&manifest).load_manifest()?;
             let report = analyze_manifest(&loaded, max_combinations)?;
-            let output_format: OutputFormat = format.into();
-            let out = output_format.transform(&report)?;
+            let out = match format {
+                CliFormat::Md => MarkdownTransform.transform(&report)?,
+                CliFormat::Json => JsonTransform {
+                    detail: detail.into(),
+                    pretty: true,
+                }
+                .transform(&report)?,
+            };
             println!("{out}");
             Ok(())
         }
@@ -102,7 +119,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
         Commands::Schema => {
-            let schema = manifest_json_schema()?;
+            let schema = manifest_json_schema(true)?;
             println!("{schema}");
             Ok(())
         }

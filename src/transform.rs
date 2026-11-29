@@ -290,10 +290,62 @@ impl ManifestSource for FilePathSource<'_> {
     }
 }
 
-/// Returns the JSON Schema for [`DecisionManifest`] as a pretty-printed JSON string.
-pub fn manifest_json_schema() -> Result<String, TransformError> {
+/// Returns the JSON Schema for [`DecisionManifest`].
+pub fn manifest_json_schema(pretty: bool) -> Result<String, TransformError> {
     let schema = schemars::schema_for!(ManifestInput);
-    Ok(serde_json::to_string_pretty(&schema)?)
+    if pretty {
+        Ok(serde_json::to_string_pretty(&schema)?)
+    } else {
+        Ok(serde_json::to_string(&schema)?)
+    }
+}
+
+/// Minimal multi-RFC example manifest covering conditional, hard, and soft dependency rules.
+pub const COMPACT_EXAMPLE_MANIFEST: &str = r#"{
+  "title": "Auth and Storage RFC Suite",
+  "decisions": [
+    {
+      "id": "A1",
+      "rfc": "RFC-01",
+      "label": "Identity Provider",
+      "options": ["oidc", "saml", "local"],
+      "discouraged": ["local"]
+    },
+    {
+      "id": "A2",
+      "rfc": "RFC-01",
+      "label": "Session Token",
+      "options": ["jwt", "opaque"],
+      "active_when": { "decision": "A1", "in": ["oidc", "saml"] }
+    },
+    { "id": "S1", "rfc": "RFC-02", "label": "Primary DB", "options": ["postgres", "sqlite"] },
+    { "id": "C1", "rfc": "RFC-02", "label": "Cache", "options": ["redis", "none"] },
+    { "id": "O1", "rfc": "RFC-03", "label": "Log Format", "options": ["json", "text"] }
+  ],
+  "hard_deps": [
+    { "from": "A2", "to": "A1", "when_option": "jwt", "requires_any_of": ["oidc"], "reason": "JWT requires OIDC" }
+  ],
+  "soft_deps": [
+    { "kind": "soft_requires", "from": "A2", "when_option": "opaque", "to": "C1", "prefers_any_of": ["redis"], "reason": "Fast token lookup" },
+    {
+      "kind": "soft_requires_any",
+      "from": "C1",
+      "when_option": "redis",
+      "targets": [{ "to": "S1", "prefers_any_of": ["postgres"] }, { "to": "A1", "prefers_any_of": ["oidc"] }]
+    },
+    { "kind": "soft_synergy", "from": "S1", "when_option": "postgres", "targets": [{ "to": "C1", "prefers_any_of": ["redis"] }], "reason": "Shared HA ops" }
+  ]
+}"#;
+
+/// Level of detail emitted by JSON report transforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportDetail {
+    /// Lossless compact representation: omits Cartesian-expanded assignment maps and encodes core profiles as rows aligned to `metrics.core_decision_ids`.
+    #[default]
+    Compact,
+    /// Full representation including expanded `soft_coherent_assignments` and `recommended_coherent_assignments` key-value maps.
+    Full,
 }
 
 /// Transforms a typed [`AnalysisReport`] into an external output representation.
@@ -317,16 +369,38 @@ impl ReportTransform for MarkdownTransform {
     }
 }
 
-/// Transforms an [`AnalysisReport`] into a pretty-printed JSON string.
+/// Transforms an [`AnalysisReport`] into JSON.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct JsonTransform;
+pub struct JsonTransform {
+    /// Controls whether Cartesian-expanded assignments are omitted (`Compact`) or included (`Full`).
+    pub detail: ReportDetail,
+    /// Formats JSON with indentation when `true`, or single-line compact JSON when `false`.
+    pub pretty: bool,
+}
 
 impl ReportTransform for JsonTransform {
     type Output = String;
 
     fn transform(&self, report: &AnalysisReport) -> Result<Self::Output, TransformError> {
-        let dto = AnalysisReportDto::from_report(report);
-        Ok(serde_json::to_string_pretty(&dto)?)
+        let json = match self.detail {
+            ReportDetail::Compact => {
+                let dto = CompactAnalysisReportDto::from_report(report);
+                if self.pretty {
+                    serde_json::to_string_pretty(&dto)?
+                } else {
+                    serde_json::to_string(&dto)?
+                }
+            }
+            ReportDetail::Full => {
+                let dto = AnalysisReportDto::from_report(report);
+                if self.pretty {
+                    serde_json::to_string_pretty(&dto)?
+                } else {
+                    serde_json::to_string(&dto)?
+                }
+            }
+        };
+        Ok(json)
     }
 }
 
@@ -347,7 +421,7 @@ impl ReportTransform for OutputFormat {
     fn transform(&self, report: &AnalysisReport) -> Result<Self::Output, TransformError> {
         match self {
             Self::Markdown => MarkdownTransform.transform(report),
-            Self::Json => JsonTransform.transform(report),
+            Self::Json => JsonTransform::default().transform(report),
         }
     }
 }
@@ -409,6 +483,46 @@ pub fn format_soft_triggers(triggers: &[SoftEdgeTrigger]) -> String {
 }
 
 #[derive(Serialize)]
+struct CompactAnalysisReportDto<'a> {
+    title: &'a str,
+    metrics: &'a AnalysisMetrics,
+    waves: &'a [Vec<String>],
+    starting_decisions: &'a StartingDecisions,
+    decisions: Vec<DecisionReportDto<'a>>,
+    hard_graph_edges: Vec<GraphEdgeDto<'a>>,
+    soft_graph_edges: Vec<GraphEdgeDto<'a>>,
+    soft_clusters: Vec<SoftClusterDto<'a>>,
+    core_profile_columns: &'a [String],
+    soft_coherent_core_profiles: Vec<Vec<&'a str>>,
+    recommended_core_profiles: Vec<Vec<&'a str>>,
+}
+
+impl<'a> CompactAnalysisReportDto<'a> {
+    fn from_report(report: &'a AnalysisReport) -> Self {
+        let core_ids = &report.metrics.core_decision_ids;
+        Self {
+            title: &report.title,
+            metrics: &report.metrics,
+            waves: &report.waves,
+            starting_decisions: &report.starting_decisions,
+            decisions: map_decisions(&report.decisions),
+            hard_graph_edges: map_hard_edges(report),
+            soft_graph_edges: map_soft_edges(report),
+            soft_clusters: map_soft_clusters(report),
+            core_profile_columns: core_ids,
+            soft_coherent_core_profiles: map_profile_rows(
+                core_ids,
+                &report.soft_coherent_core_profiles,
+            ),
+            recommended_core_profiles: map_profile_rows(
+                core_ids,
+                &report.recommended_core_profiles,
+            ),
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct AnalysisReportDto<'a> {
     title: &'a str,
     metrics: &'a AnalysisMetrics,
@@ -431,48 +545,10 @@ impl<'a> AnalysisReportDto<'a> {
             metrics: &report.metrics,
             waves: &report.waves,
             starting_decisions: &report.starting_decisions,
-            decisions: report
-                .decisions
-                .iter()
-                .map(DecisionReportDto::from_report)
-                .collect(),
-            hard_graph_edges: report
-                .hard_graph_edges
-                .iter()
-                .map(|edge| GraphEdgeDto {
-                    from: &edge.from,
-                    to: &edge.to,
-                    label: format_hard_triggers(&edge.triggers),
-                })
-                .collect(),
-            soft_graph_edges: report
-                .soft_graph_edges
-                .iter()
-                .map(|edge| GraphEdgeDto {
-                    from: &edge.from,
-                    to: &edge.to,
-                    label: format_soft_triggers(&edge.triggers),
-                })
-                .collect(),
-            soft_clusters: report
-                .soft_clusters
-                .iter()
-                .map(|cluster| SoftClusterDto {
-                    cluster_id: cluster.cluster_id,
-                    decisions: &cluster.decisions,
-                    edges: cluster
-                        .edges
-                        .iter()
-                        .map(|edge| SoftEdgeDetailDto {
-                            from: &edge.from,
-                            to: &edge.to,
-                            kind: soft_dep_kind_name(edge.kind),
-                            when_option: &edge.when_option,
-                            reason: &edge.reason,
-                        })
-                        .collect(),
-                })
-                .collect(),
+            decisions: map_decisions(&report.decisions),
+            hard_graph_edges: map_hard_edges(report),
+            soft_graph_edges: map_soft_edges(report),
+            soft_clusters: map_soft_clusters(report),
             soft_coherent_core_profiles: map_option_assignments(
                 &report.soft_coherent_core_profiles,
             ),
@@ -483,6 +559,74 @@ impl<'a> AnalysisReportDto<'a> {
             ),
         }
     }
+}
+
+fn map_decisions(decisions: &[DecisionReport]) -> Vec<DecisionReportDto<'_>> {
+    decisions
+        .iter()
+        .map(DecisionReportDto::from_report)
+        .collect()
+}
+
+fn map_hard_edges(report: &AnalysisReport) -> Vec<GraphEdgeDto<'_>> {
+    report
+        .hard_graph_edges
+        .iter()
+        .map(|edge| GraphEdgeDto {
+            from: &edge.from,
+            to: &edge.to,
+            label: format_hard_triggers(&edge.triggers),
+        })
+        .collect()
+}
+
+fn map_soft_edges(report: &AnalysisReport) -> Vec<GraphEdgeDto<'_>> {
+    report
+        .soft_graph_edges
+        .iter()
+        .map(|edge| GraphEdgeDto {
+            from: &edge.from,
+            to: &edge.to,
+            label: format_soft_triggers(&edge.triggers),
+        })
+        .collect()
+}
+
+fn map_soft_clusters(report: &AnalysisReport) -> Vec<SoftClusterDto<'_>> {
+    report
+        .soft_clusters
+        .iter()
+        .map(|cluster| SoftClusterDto {
+            cluster_id: cluster.cluster_id,
+            decisions: &cluster.decisions,
+            edges: cluster
+                .edges
+                .iter()
+                .map(|edge| SoftEdgeDetailDto {
+                    from: &edge.from,
+                    to: &edge.to,
+                    kind: soft_dep_kind_name(edge.kind),
+                    when_option: &edge.when_option,
+                    reason: &edge.reason,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn map_profile_rows<'a>(
+    core_ids: &[String],
+    profiles: &'a [BTreeMap<String, Option<String>>],
+) -> Vec<Vec<&'a str>> {
+    profiles
+        .iter()
+        .map(|profile| {
+            core_ids
+                .iter()
+                .map(|id| profile.get(id).and_then(Option::as_deref).unwrap_or("N/A"))
+                .collect()
+        })
+        .collect()
 }
 
 #[derive(Serialize)]

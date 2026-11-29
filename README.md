@@ -151,7 +151,7 @@ Add to `~/.config/mcphub/servers.json`:
 
 `decision-dag mcp` exposes three tools:
 
-- `analyze_decision_dag`: Runs Stage 1 Hard DAG analysis, Stage 2 Soft Overlay, starting-decision detection (`free_starts`, `unblocked_anchors`, `least_dependent_order`), independence classification, and core profile pruning. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`, optional `format` (`"markdown"` default or `"json"`), and optional `max_combinations`.
+- `analyze_decision_dag`: Runs Stage 1 Hard DAG analysis, Stage 2 Soft Overlay, starting-decision detection (`free_starts`, `unblocked_anchors`, `least_dependent_order`), independence classification, and core profile pruning. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`, optional `format` (`"markdown"` default or `"json"`), optional `detail` (`"compact"` default or `"full"` for JSON), and optional `max_combinations`.
 - `validate_decision_dag`: Validates manifest structure, option references, and Hard DAG acyclicity. Accepts a typed `manifest` object, `manifest_json`, or `manifest_path`.
 - `get_manifest_schema`: Returns the JSON Schema for `DecisionManifest` together with a complete example manifest.
 
@@ -183,7 +183,7 @@ Analyze a manifest and render a Markdown report with an embedded Mermaid graph:
 decision-dag analyze examples/modular-ray-tracing.dag.json
 ```
 
-Analyze a manifest and emit structured JSON:
+Analyze a manifest and emit structured JSON (uses compact detail by default, or pass `--detail full` for expanded assignments):
 
 ```bash
 decision-dag analyze examples/modular-ray-tracing.dag.json --format json

@@ -15,7 +15,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::transform::{
-    FilePathSource, JsonStrSource, ManifestInput, ManifestSource, OutputFormat, ReportTransform,
+    COMPACT_EXAMPLE_MANIFEST, FilePathSource, JsonStrSource, JsonTransform, ManifestInput,
+    ManifestSource, MarkdownTransform, OutputFormat, ReportDetail, ReportTransform,
     manifest_json_schema,
 };
 
@@ -44,9 +45,12 @@ pub struct AnalyzeRequest {
     /// Filesystem path to a `*.dag.json` manifest file. Used when `manifest` and `manifest_json` are omitted.
     #[serde(default)]
     pub manifest_path: Option<String>,
-    /// Output format: `"markdown"` (default, includes Mermaid DAG and Core Profiles table) or `"json"` (full structured `AnalysisReport`).
+    /// Output format: `"markdown"` (default, includes Mermaid DAG and Core Profiles table) or `"json"` (structured `AnalysisReport`).
     #[serde(default)]
     pub format: Option<OutputFormat>,
+    /// Detail level for `"json"` output: `"compact"` (default, omits Cartesian-expanded assignments and formats core profiles as tabular rows) or `"full"` (includes expanded assignments).
+    #[serde(default)]
+    pub detail: Option<ReportDetail>,
     /// Maximum raw Cartesian combinations permitted before aborting (default: 200000).
     #[serde(default)]
     pub max_combinations: Option<usize>,
@@ -97,6 +101,7 @@ impl DecisionDagMcpServer {
         Parameters(req): Parameters<AnalyzeRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let format = req.format.unwrap_or(OutputFormat::Markdown);
+        let detail = req.detail.unwrap_or(ReportDetail::Compact);
         let max_combinations = req.max_combinations.unwrap_or(DEFAULT_MAX_COMBINATIONS);
         let manifest = load_from_inputs(
             req.manifest,
@@ -109,7 +114,16 @@ impl DecisionDagMcpServer {
             Err(err) => return Ok(tool_error_result(&err)),
         };
 
-        match format.transform(&report) {
+        let formatted = match format {
+            OutputFormat::Markdown => MarkdownTransform.transform(&report),
+            OutputFormat::Json => JsonTransform {
+                detail,
+                pretty: false,
+            }
+            .transform(&report),
+        };
+
+        match formatted {
             Ok(rendered) => Ok(CallToolResult::success(vec![ContentBlock::text(rendered)])),
             Err(err) => Err(ErrorData::internal_error(
                 format!("failed to format analysis report: {err}"),
@@ -164,13 +178,11 @@ impl DecisionDagMcpServer {
         )
     )]
     async fn get_manifest_schema(&self) -> Result<CallToolResult, ErrorData> {
-        let schema = manifest_json_schema().map_err(|err| {
+        let schema = manifest_json_schema(false).map_err(|err| {
             ErrorData::internal_error(format!("failed to generate schema: {err}"), None)
         })?;
-        let payload = format!(
-            "{schema}\n\nExample manifest:\n```json\n{}\n```",
-            include_str!("../examples/modular-ray-tracing.dag.json")
-        );
+        let payload =
+            format!("{schema}\n\nExample manifest:\n```json\n{COMPACT_EXAMPLE_MANIFEST}\n```");
         Ok(CallToolResult::success(vec![ContentBlock::text(payload)]))
     }
 }
