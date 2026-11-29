@@ -280,7 +280,7 @@ Decisions that have both upstream hard blockers and downstream hard dependents a
 
 ## Development, Conventional Commits, and Releasing
 
-This repository uses Conventional Commits enforced by a local Git hook and automated releases via `just release`. See [CONTRIBUTING.md](CONTRIBUTING.md) for local formatting, Clippy, test commands, hook setup, and release procedures.
+This repository uses Conventional Commits enforced by a local Git hook and automated releases via `just release`. See [CONTRIBUTING.md](CONTRIBUTING.md) for local formatting, Clippy, test commands, and hook setup, and [RELEASE.md](RELEASE.md) for release procedures.
 
 ## License
 

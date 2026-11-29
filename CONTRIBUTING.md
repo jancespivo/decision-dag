@@ -54,16 +54,4 @@ cargo test --no-default-features
 
 ## Releases
 
-Releases use `git-cliff` to generate `CHANGELOG.md` and `cargo-release` to bump versions, create tags, and publish the crate.
-
-Preview the release steps without making changes:
-
-```bash
-just release-dry-run
-```
-
-Execute the release:
-
-```bash
-just release
-```
+Releases use `git-cliff` to generate `CHANGELOG.md` and `cargo-release` to bump versions, create tags, and publish the crate. See [RELEASE.md](RELEASE.md) for prerequisites and step-by-step release instructions.
