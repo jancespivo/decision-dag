@@ -1,12 +1,19 @@
 //! CLI and MCP server entrypoint for `decision-dag`.
 
+mod render;
+mod transform;
+
+#[cfg(feature = "mcp")]
+mod mcp;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use decision_dag::{
-    DEFAULT_MAX_COMBINATIONS, OutputFormat, analyze_manifest_to_string, load_manifest_file,
-    manifest_json_schema, validate_manifest,
+use decision_dag::{DEFAULT_MAX_COMBINATIONS, analyze_manifest, validate_manifest};
+
+use crate::transform::{
+    FilePathSource, ManifestSource, OutputFormat, ReportTransform, manifest_json_schema,
 };
 
 /// Two-stage Hard + Soft dependency DAG analyzer for RFCs and architectural decisions.
@@ -75,13 +82,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             format,
             max_combinations,
         } => {
-            let loaded = load_manifest_file(&manifest)?;
-            let out = analyze_manifest_to_string(&loaded, format.into(), max_combinations)?;
+            let loaded = FilePathSource(&manifest).load_manifest()?;
+            let report = analyze_manifest(&loaded, max_combinations)?;
+            let output_format: OutputFormat = format.into();
+            let out = output_format.transform(&report)?;
             println!("{out}");
             Ok(())
         }
         Commands::Validate { manifest } => {
-            let loaded = load_manifest_file(&manifest)?;
+            let loaded = FilePathSource(&manifest).load_manifest()?;
             validate_manifest(&loaded)?;
             println!(
                 "Valid manifest `{}` ({} decisions, {} hard_deps, {} soft_deps).",
@@ -102,7 +111,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(decision_dag::mcp::run_stdio_server())
+            rt.block_on(mcp::run_stdio_server())
         }
     }
 }

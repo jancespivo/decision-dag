@@ -211,15 +211,44 @@ decision-dag mcp
 
 ```rust
 use decision_dag::{
-    DEFAULT_MAX_COMBINATIONS, analyze_manifest, parse_manifest_json, render_markdown,
+    DEFAULT_MAX_COMBINATIONS, DecisionManifest, DecisionSpec, HardDep, analyze_manifest,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let raw = std::fs::read_to_string("examples/modular-ray-tracing.dag.json")?;
-    let manifest = parse_manifest_json(&raw)?;
+    let manifest = DecisionManifest {
+        title: String::from("Service Architecture"),
+        decisions: vec![
+            DecisionSpec {
+                id: String::from("Storage"),
+                rfc: String::from("ADR-001"),
+                label: String::from("Primary Storage"),
+                options: vec![String::from("Postgres"), String::from("Sqlite")],
+                discouraged: Vec::new(),
+                active_when: None,
+            },
+            DecisionSpec {
+                id: String::from("Cache"),
+                rfc: String::from("ADR-002"),
+                label: String::from("Cache Layer"),
+                options: vec![String::from("Redis"), String::from("InMemory")],
+                discouraged: Vec::new(),
+                active_when: None,
+            },
+        ],
+        hard_deps: vec![HardDep {
+            from: String::from("Cache"),
+            to: String::from("Storage"),
+            when_option: None,
+            requires_any_of: None,
+            reason: String::from("Cache invalidation depends on storage selection."),
+        }],
+        soft_deps: Vec::new(),
+    };
+
     let report = analyze_manifest(&manifest, DEFAULT_MAX_COMBINATIONS)?;
-    let markdown = render_markdown(&report);
-    println!("{markdown}");
+    println!("Waves: {:?}", report.waves);
+    println!("Free starts: {:?}", report.starting_decisions.free_starts);
+    println!("Coherent profiles: {}", report.metrics.recommended_core_profile_count);
     Ok(())
 }
 ```

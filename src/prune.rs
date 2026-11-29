@@ -9,8 +9,6 @@ use crate::model::{
     SoftTarget,
 };
 
-const NA_OPTION: &str = "N/A";
-
 /// Prunes the Cartesian option space through Hard, Soft-Coherent, and Recommended filters.
 pub(crate) fn prune_combination_space(
     manifest: &DecisionManifest,
@@ -29,23 +27,23 @@ pub(crate) fn prune_combination_space(
         .map(|(i, &id)| (id, i))
         .collect();
 
-    let mut hard_valid: Vec<&Vec<String>> = Vec::new();
-    let mut soft_coherent: Vec<&Vec<String>> = Vec::new();
-    let mut recommended_coherent: Vec<&Vec<String>> = Vec::new();
+    let mut hard_valid: Vec<&[Option<String>]> = Vec::new();
+    let mut soft_coherent: Vec<&[Option<String>]> = Vec::new();
+    let mut recommended_coherent: Vec<&[Option<String>]> = Vec::new();
 
     for row in &normalized_assignments {
         if !is_hard_valid(row, manifest, &id_to_idx) {
             continue;
         }
-        hard_valid.push(row);
+        hard_valid.push(row.as_slice());
 
         if !is_soft_coherent(row, manifest, &id_to_idx) {
             continue;
         }
-        soft_coherent.push(row);
+        soft_coherent.push(row.as_slice());
 
         if is_recommended_coherent(row, manifest, validated, &id_to_idx) {
-            recommended_coherent.push(row);
+            recommended_coherent.push(row.as_slice());
         }
     }
 
@@ -116,12 +114,14 @@ pub(crate) fn prune_combination_space(
     })
 }
 
+type EnumeratedAssignments = (usize, Vec<Vec<Option<String>>>);
+
 fn enumerate_normalized_assignments(
     manifest: &DecisionManifest,
     validated: &ValidatedManifest<'_>,
     hard: &HardDagResult,
     max_combinations: usize,
-) -> Result<(usize, Vec<Vec<String>>), DecisionDagError> {
+) -> Result<EnumeratedAssignments, DecisionDagError> {
     let mut raw_cartesian_count = 1usize;
     for dec in &manifest.decisions {
         raw_cartesian_count = raw_cartesian_count.saturating_mul(dec.options.len());
@@ -140,8 +140,8 @@ fn enumerate_normalized_assignments(
         .map(|d| d.options.as_slice())
         .collect();
 
-    let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
-    let mut normalized_assignments: Vec<Vec<String>> = Vec::new();
+    let mut seen: BTreeSet<Vec<Option<String>>> = BTreeSet::new();
+    let mut normalized_assignments: Vec<Vec<Option<String>>> = Vec::new();
     let mut indices = vec![0usize; option_lists.len()];
 
     loop {
@@ -179,8 +179,8 @@ fn normalize_assignment(
     raw: &[String],
     validated: &ValidatedManifest<'_>,
     hard: &HardDagResult,
-) -> Vec<String> {
-    let mut out = raw.to_vec();
+) -> Vec<Option<String>> {
+    let mut out: Vec<Option<String>> = raw.iter().cloned().map(Some).collect();
     let idx_of: HashMap<&str, usize> = ordered_ids
         .iter()
         .enumerate()
@@ -201,9 +201,11 @@ fn normalize_assignment(
             }) = &spec.active_when
                 && let Some(&up_idx) = idx_of.get(decision.as_str())
             {
-                let up_val = &out[up_idx];
-                if up_val == NA_OPTION || !in_options.iter().any(|opt| opt == up_val) {
-                    out[idx] = String::from(NA_OPTION);
+                let is_active = out[up_idx]
+                    .as_ref()
+                    .is_some_and(|up_val| in_options.iter().any(|opt| opt == up_val));
+                if !is_active {
+                    out[idx] = None;
                 }
             }
         }
@@ -213,7 +215,7 @@ fn normalize_assignment(
 }
 
 fn is_hard_valid(
-    row: &[String],
+    row: &[Option<String>],
     manifest: &DecisionManifest,
     id_to_idx: &HashMap<&str, usize>,
 ) -> bool {
@@ -224,19 +226,16 @@ fn is_hard_valid(
         let Some(&to_idx) = id_to_idx.get(dep.to.as_str()) else {
             return false;
         };
-        let from_val = &row[from_idx];
-        let to_val = &row[to_idx];
-
-        if from_val == NA_OPTION {
+        let Some(from_val) = row[from_idx].as_deref() else {
             continue;
-        }
-        let triggered = dep.when_option.as_ref().is_none_or(|opt| opt == from_val);
+        };
+        let triggered = dep.when_option.as_deref().is_none_or(|opt| opt == from_val);
         if !triggered {
             continue;
         }
-        if to_val == NA_OPTION {
+        let Some(to_val) = row[to_idx].as_deref() else {
             return false;
-        }
+        };
         if let Some(allowed) = &dep.requires_any_of
             && !allowed.iter().any(|opt| opt == to_val)
         {
@@ -246,16 +245,21 @@ fn is_hard_valid(
     true
 }
 
-fn target_satisfied(row: &[String], target: &SoftTarget, id_to_idx: &HashMap<&str, usize>) -> bool {
+fn target_satisfied(
+    row: &[Option<String>],
+    target: &SoftTarget,
+    id_to_idx: &HashMap<&str, usize>,
+) -> bool {
     let Some(&to_idx) = id_to_idx.get(target.to.as_str()) else {
         return false;
     };
-    let val = &row[to_idx];
-    val != NA_OPTION && target.prefers_any_of.iter().any(|opt| opt == val)
+    row[to_idx]
+        .as_deref()
+        .is_some_and(|val| target.prefers_any_of.iter().any(|opt| opt == val))
 }
 
 fn is_soft_coherent(
-    row: &[String],
+    row: &[Option<String>],
     manifest: &DecisionManifest,
     id_to_idx: &HashMap<&str, usize>,
 ) -> bool {
@@ -268,10 +272,11 @@ fn is_soft_coherent(
                 prefers_any_of,
                 ..
             } => {
-                let from_val = &row[id_to_idx[from.as_str()]];
-                if from_val == when_option {
-                    let to_val = &row[id_to_idx[to.as_str()]];
-                    if to_val == NA_OPTION || !prefers_any_of.iter().any(|opt| opt == to_val) {
+                if row[id_to_idx[from.as_str()]].as_deref() == Some(when_option.as_str()) {
+                    let satisfied = row[id_to_idx[to.as_str()]]
+                        .as_deref()
+                        .is_some_and(|to_val| prefers_any_of.iter().any(|opt| opt == to_val));
+                    if !satisfied {
                         return false;
                     }
                 }
@@ -282,8 +287,7 @@ fn is_soft_coherent(
                 targets,
                 ..
             } => {
-                let from_val = &row[id_to_idx[from.as_str()]];
-                if from_val == when_option
+                if row[id_to_idx[from.as_str()]].as_deref() == Some(when_option.as_str())
                     && !targets.iter().any(|t| target_satisfied(row, t, id_to_idx))
                 {
                     return false;
@@ -296,18 +300,17 @@ fn is_soft_coherent(
 }
 
 fn is_recommended_coherent(
-    row: &[String],
+    row: &[Option<String>],
     manifest: &DecisionManifest,
     validated: &ValidatedManifest<'_>,
     id_to_idx: &HashMap<&str, usize>,
 ) -> bool {
     for (idx, dec) in manifest.decisions.iter().enumerate() {
-        let val = &row[idx];
-        if val == NA_OPTION {
+        let Some(val) = row[idx].as_deref() else {
             continue;
-        }
+        };
         if let Some(disc) = validated.discouraged_by_id.get(dec.id.as_str())
-            && disc.contains(val.as_str())
+            && disc.contains(val)
         {
             return false;
         }
@@ -322,8 +325,7 @@ fn is_recommended_coherent(
             ..
         } = dep
         {
-            let from_val = &row[id_to_idx[from.as_str()]];
-            if from_val != when_option {
+            if row[id_to_idx[from.as_str()]].as_deref() != Some(when_option.as_str()) {
                 continue;
             }
             let satisfied = if *require_all {
@@ -341,14 +343,14 @@ fn is_recommended_coherent(
 }
 
 fn project_core_profiles(
-    rows: &[&Vec<String>],
+    rows: &[&[Option<String>]],
     core_indices: &[(usize, &str)],
-) -> Vec<BTreeMap<String, String>> {
-    let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
+) -> Vec<BTreeMap<String, Option<String>>> {
+    let mut seen: BTreeSet<Vec<Option<String>>> = BTreeSet::new();
     let mut profiles = Vec::new();
 
     for row in rows {
-        let key: Vec<String> = core_indices.iter().map(|(i, _)| row[*i].clone()).collect();
+        let key: Vec<Option<String>> = core_indices.iter().map(|(i, _)| row[*i].clone()).collect();
         if seen.insert(key) {
             let mut map = BTreeMap::new();
             for (i, id) in core_indices {
@@ -362,7 +364,7 @@ fn project_core_profiles(
 }
 
 fn compute_strict_multiplier(
-    rows: &[&Vec<String>],
+    rows: &[&[Option<String>]],
     strict_ids: &[String],
     id_to_idx: &HashMap<&str, usize>,
 ) -> usize {
@@ -374,16 +376,16 @@ fn compute_strict_multiplier(
         let Some(&idx) = id_to_idx.get(id.as_str()) else {
             continue;
         };
-        let distinct: BTreeSet<&str> = rows.iter().map(|r| r[idx].as_str()).collect();
+        let distinct: BTreeSet<Option<&str>> = rows.iter().map(|r| r[idx].as_deref()).collect();
         mult = mult.saturating_mul(distinct.len().max(1));
     }
     mult
 }
 
 fn to_assignment_maps(
-    rows: &[&Vec<String>],
+    rows: &[&[Option<String>]],
     ordered_ids: &[&str],
-) -> Vec<BTreeMap<String, String>> {
+) -> Vec<BTreeMap<String, Option<String>>> {
     rows.iter()
         .map(|row| {
             ordered_ids

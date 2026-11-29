@@ -2,34 +2,24 @@
 
 use thiserror::Error;
 
-/// Errors produced when loading, validating, or analyzing a decision manifest.
+/// Errors produced when validating or analyzing a decision manifest.
 #[derive(Debug, Error)]
 pub enum DecisionDagError {
-    /// Failed to read a manifest file from disk.
-    #[error("failed to read manifest `{path}`: {source}")]
-    Io {
-        /// File path that failed to read.
-        path: String,
-        /// Underlying OS I/O error.
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Failed to parse manifest JSON.
-    #[error("invalid manifest JSON: {0}")]
-    Json(#[from] serde_json::Error),
-
     /// Manifest violated structural or referential integrity rules.
     #[error("invalid decision manifest: {0}")]
     Validation(String),
 
     /// Hard dependency graph contains a directed cycle.
-    #[error("hard dependency cycle detected: {cycle_path} (nodes: {nodes})")]
+    #[error(
+        "hard dependency cycle detected: {} (nodes: {})",
+        cycle_path.join(" -> "),
+        nodes.join(", ")
+    )]
     CycleDetected {
-        /// Human-readable cycle path (`A -> B -> A`).
-        cycle_path: String,
-        /// Comma-separated cycle participant IDs.
-        nodes: String,
+        /// Ordered cycle path (`["A", "B", "A"]`).
+        cycle_path: Vec<String>,
+        /// Participating node IDs in the cycle component.
+        nodes: Vec<String>,
     },
 
     /// Raw Cartesian combination space exceeded the configured safety ceiling.

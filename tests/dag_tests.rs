@@ -2,14 +2,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use decision_dag::{
-    DEFAULT_MAX_COMBINATIONS, DecisionDagError, DecisionManifest, DecisionSpec, HardDep,
-    analyze_manifest, manifest_json_schema, parse_manifest_json, render_markdown,
-};
+use decision_dag::model::{DecisionManifest, DecisionSpec, HardDep, HardEdgeTrigger, SoftDepKind};
+use decision_dag::{DEFAULT_MAX_COMBINATIONS, DecisionDagError, analyze_manifest};
 
 fn load_modular_ray_tracing_manifest() -> DecisionManifest {
     let raw = include_str!("../examples/modular-ray-tracing.dag.json");
-    let Ok(manifest) = parse_manifest_json(raw) else {
+    let Ok(manifest) = serde_json::from_str(raw) else {
         panic!("modular-ray-tracing.dag.json should parse cleanly");
     };
     manifest
@@ -65,23 +63,40 @@ fn modular_ray_tracing_exact_pruning() {
         .expect("W-Choice report entry");
     assert_eq!(w_choice.soft_blockers, vec!["G-Choice", "R-Choice"]);
 
-    let markdown = render_markdown(&report);
+    assert_eq!(report.hard_graph_edges.len(), 2);
+    assert!(report.hard_graph_edges.iter().any(|edge| {
+        edge.from == "D-Choice"
+            && edge.to == "F-Choice"
+            && edge.triggers == vec![HardEdgeTrigger::WhenOption(String::from("F1b"))]
+    }));
+    assert!(report.hard_graph_edges.iter().any(|edge| {
+        edge.from == "F-Choice"
+            && edge.to == "F-Dep-Policy"
+            && edge.triggers == vec![HardEdgeTrigger::ActiveWhen(vec![String::from("F1b")])]
+    }));
+
+    assert!(report.soft_graph_edges.iter().any(|edge| {
+        edge.from == "G-Choice"
+            && edge.to == "D-Choice"
+            && edge
+                .triggers
+                .iter()
+                .any(|t| t.kind == SoftDepKind::SoftRequires && t.when_option == "D4")
+    }));
     assert!(
-        markdown.contains("Unblocked Anchors"),
-        "expected Unblocked Anchors line in Markdown output"
+        report.soft_clusters[0]
+            .edges
+            .iter()
+            .any(|edge| edge.kind == SoftDepKind::SoftSynergy)
     );
-    assert!(
-        markdown.contains("flowchart TD"),
-        "expected Mermaid flowchart in Markdown output"
-    );
-    assert!(
-        markdown.contains("Strictly Independent"),
-        "expected Strictly Independent classification in Markdown output"
-    );
-    assert!(
-        markdown.contains("Recommended Coherent Core Profiles"),
-        "expected Recommended Coherent Core Profiles heading in Markdown output"
-    );
+    assert!(report.recommended_core_profiles.iter().any(|profile| {
+        profile.get("F-Choice") == Some(&Some(String::from("F1a")))
+            && profile.get("F-Dep-Policy") == Some(&None)
+    }));
+    assert!(report.recommended_core_profiles.iter().any(|profile| {
+        profile.get("F-Choice") == Some(&Some(String::from("F1b")))
+            && profile.get("F-Dep-Policy") == Some(&Some(String::from("E1")))
+    }));
 }
 
 #[test]
@@ -128,15 +143,13 @@ fn hard_cycle_detected_with_path() {
     let Err(err) = analyze_manifest(&manifest, DEFAULT_MAX_COMBINATIONS) else {
         panic!("expected CycleDetected error for cyclic Hard DAG");
     };
-    assert!(
-        matches!(err, DecisionDagError::CycleDetected { .. }),
-        "expected DecisionDagError::CycleDetected, got {err:?}"
-    );
-    let msg = err.to_string();
-    assert!(
-        msg.contains("A -> B -> A"),
-        "expected cycle path `A -> B -> A` in `{msg}`"
-    );
+    match err {
+        DecisionDagError::CycleDetected { cycle_path, nodes } => {
+            assert_eq!(cycle_path, vec!["A", "B", "A"]);
+            assert_eq!(nodes, vec!["A", "B"]);
+        }
+        other => panic!("expected DecisionDagError::CycleDetected, got {other:?}"),
+    }
 }
 
 #[test]
@@ -157,21 +170,61 @@ fn combination_limit_enforced() {
     );
 }
 
+#[cfg(feature = "cli")]
 #[test]
-fn schema_generation_succeeds() {
-    let Ok(schema_str) = manifest_json_schema() else {
-        panic!("manifest_json_schema should succeed");
+fn cli_schema_and_markdown_succeed() {
+    let Ok(schema_out) = std::process::Command::new(env!("CARGO_BIN_EXE_decision-dag"))
+        .arg("schema")
+        .output()
+    else {
+        panic!("failed to spawn decision-dag schema");
     };
+    assert!(
+        schema_out.status.success(),
+        "expected exit status 0 for `schema`, stderr=`{}`",
+        String::from_utf8_lossy(&schema_out.stderr)
+    );
+    let schema_str = String::from_utf8_lossy(&schema_out.stdout);
     assert!(
         schema_str.contains("DecisionManifest"),
         "expected schema text to contain `DecisionManifest`"
     );
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&schema_str) else {
-        panic!("manifest_json_schema output should be valid JSON");
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&schema_out.stdout) else {
+        panic!("CLI schema output should be valid JSON: {schema_str}");
     };
     assert_eq!(
         parsed.get("title").and_then(serde_json::Value::as_str),
         Some("DecisionManifest")
+    );
+
+    let Ok(md_out) = std::process::Command::new(env!("CARGO_BIN_EXE_decision-dag"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["analyze", "examples/modular-ray-tracing.dag.json"])
+        .output()
+    else {
+        panic!("failed to spawn decision-dag analyze (markdown)");
+    };
+    assert!(
+        md_out.status.success(),
+        "expected exit status 0 for `analyze`, stderr=`{}`",
+        String::from_utf8_lossy(&md_out.stderr)
+    );
+    let markdown = String::from_utf8_lossy(&md_out.stdout);
+    assert!(
+        markdown.contains("Unblocked Anchors"),
+        "expected Unblocked Anchors line in Markdown output"
+    );
+    assert!(
+        markdown.contains("flowchart TD"),
+        "expected Mermaid flowchart in Markdown output"
+    );
+    assert!(
+        markdown.contains("Strictly Independent"),
+        "expected Strictly Independent classification in Markdown output"
+    );
+    assert!(
+        markdown.contains("Recommended Coherent Core Profiles"),
+        "expected Recommended Coherent Core Profiles heading in Markdown output"
     );
 }
 

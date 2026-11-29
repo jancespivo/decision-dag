@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::error::DecisionDagError;
 use crate::model::{
-    ActiveWhen, DecisionManifest, DecisionReport, DecisionSpec, GraphEdge, HardDep,
-    IndependenceClass, SoftCluster, SoftDep, SoftEdgeDetail, StartingDecisions,
+    ActiveWhen, DecisionManifest, DecisionReport, DecisionSpec, HardDep, HardEdgeTrigger,
+    HardGraphEdge, IndependenceClass, SoftCluster, SoftDep, SoftDepKind, SoftEdgeDetail,
+    SoftEdgeTrigger, SoftGraphEdge, StartingDecisions,
 };
 
 /// Validated decision manifest paired with fast lookup indices.
@@ -287,7 +288,7 @@ pub(crate) struct HardDagResult {
     pub(crate) wave_of: HashMap<String, usize>,
     pub(crate) blockers_of: HashMap<String, BTreeSet<String>>,
     pub(crate) dependents_of: HashMap<String, BTreeSet<String>>,
-    pub(crate) hard_graph_edges: Vec<GraphEdge>,
+    pub(crate) hard_graph_edges: Vec<HardGraphEdge>,
 }
 
 pub(crate) fn build_hard_dag(
@@ -298,7 +299,7 @@ pub(crate) fn build_hard_dag(
     let mut blockers_of: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut dependents_of: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut in_deg: HashMap<String, usize> = HashMap::new();
-    let mut edge_labels: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut edge_triggers: BTreeMap<(String, String), Vec<HardEdgeTrigger>> = BTreeMap::new();
 
     for dec in &manifest.decisions {
         adj.insert(dec.id.clone(), BTreeSet::new());
@@ -307,11 +308,11 @@ pub(crate) fn build_hard_dag(
         in_deg.insert(dec.id.clone(), 0);
     }
 
-    let mut add_edge = |upstream: &str, downstream: &str, label: String| {
-        edge_labels
+    let mut add_edge = |upstream: &str, downstream: &str, trigger: HardEdgeTrigger| {
+        edge_triggers
             .entry((upstream.to_owned(), downstream.to_owned()))
             .or_default()
-            .push(label);
+            .push(trigger);
         if let Some(children) = adj.get_mut(upstream)
             && children.insert(downstream.to_owned())
         {
@@ -328,21 +329,26 @@ pub(crate) fn build_hard_dag(
     };
 
     for dep in &manifest.hard_deps {
-        let label = dep
+        let trigger = dep
             .when_option
             .as_ref()
-            .map_or_else(|| String::from("always"), |opt| format!("when {opt}"));
-        add_edge(&dep.to, &dep.from, label);
+            .map_or(HardEdgeTrigger::Always, |opt| {
+                HardEdgeTrigger::WhenOption(opt.clone())
+            });
+        add_edge(&dep.to, &dep.from, trigger);
     }
     for dec in &manifest.decisions {
         if let Some(aw) = &dec.active_when {
-            let label = format!("active if {}", aw.in_options.join("|"));
-            add_edge(&aw.decision, &dec.id, label);
+            add_edge(
+                &aw.decision,
+                &dec.id,
+                HardEdgeTrigger::ActiveWhen(aw.in_options.clone()),
+            );
         }
     }
 
     let (waves, wave_of) = kahn_topological_waves(manifest, validated, &adj, &mut in_deg)?;
-    let hard_graph_edges = collapse_edge_labels(edge_labels);
+    let hard_graph_edges = collapse_hard_edges(edge_triggers);
 
     Ok(HardDagResult {
         waves,
@@ -409,27 +415,28 @@ fn kahn_topological_waves(
             .filter_map(|(k, &v)| if v > 0 { Some(k.clone()) } else { None })
             .collect();
         let cycle_path = find_cycle_path(&remaining, adj);
-        let nodes = remaining.into_iter().collect::<Vec<_>>().join(", ");
+        let nodes = remaining.into_iter().collect();
         return Err(DecisionDagError::CycleDetected { cycle_path, nodes });
     }
 
     Ok((waves, wave_of))
 }
 
-fn collapse_edge_labels(edge_labels: BTreeMap<(String, String), Vec<String>>) -> Vec<GraphEdge> {
-    edge_labels
+fn collapse_hard_edges(
+    edge_triggers: BTreeMap<(String, String), Vec<HardEdgeTrigger>>,
+) -> Vec<HardGraphEdge> {
+    edge_triggers
         .into_iter()
-        .map(|((from, to), labels)| {
+        .map(|((from, to), triggers)| {
             let mut dedup = BTreeSet::new();
-            let joined = labels
+            let unique_triggers = triggers
                 .into_iter()
-                .filter(|l| dedup.insert(l.clone()))
-                .collect::<Vec<_>>()
-                .join("; ");
-            GraphEdge {
+                .filter(|t| dedup.insert(t.clone()))
+                .collect();
+            HardGraphEdge {
                 from,
                 to,
-                label: joined,
+                triggers: unique_triggers,
             }
         })
         .collect()
@@ -438,7 +445,7 @@ fn collapse_edge_labels(edge_labels: BTreeMap<(String, String), Vec<String>>) ->
 fn find_cycle_path(
     remaining: &BTreeSet<String>,
     adj: &HashMap<String, BTreeSet<String>>,
-) -> String {
+) -> Vec<String> {
     let mut state: HashMap<&str, u8> = HashMap::new();
     let mut stack: Vec<String> = Vec::new();
 
@@ -446,10 +453,10 @@ fn find_cycle_path(
         if state.get(start.as_str()).copied().unwrap_or(0) == 0
             && let Some(path) = dfs_cycle(start, remaining, adj, &mut state, &mut stack)
         {
-            return path.join(" -> ");
+            return path;
         }
     }
-    remaining.iter().cloned().collect::<Vec<_>>().join(" -> ")
+    remaining.iter().cloned().collect()
 }
 
 fn dfs_cycle<'a>(
@@ -492,7 +499,7 @@ pub(crate) struct SoftLayerResult {
     pub(crate) starting_decisions: StartingDecisions,
     pub(crate) decision_reports: Vec<DecisionReport>,
     pub(crate) soft_clusters: Vec<SoftCluster>,
-    pub(crate) soft_graph_edges: Vec<GraphEdge>,
+    pub(crate) soft_graph_edges: Vec<SoftGraphEdge>,
 }
 
 pub(crate) fn analyze_soft_layer(
@@ -509,7 +516,7 @@ pub(crate) fn analyze_soft_layer(
         &collected.neighbors,
         &collected.edge_details,
     );
-    let soft_graph_edges = collapse_edge_labels(collected.directed_labels);
+    let soft_graph_edges = collapse_soft_edges(collected.directed_triggers);
 
     SoftLayerResult {
         starting_decisions,
@@ -519,12 +526,32 @@ pub(crate) fn analyze_soft_layer(
     }
 }
 
+fn collapse_soft_edges(
+    directed_triggers: BTreeMap<(String, String), Vec<SoftEdgeTrigger>>,
+) -> Vec<SoftGraphEdge> {
+    directed_triggers
+        .into_iter()
+        .map(|((from, to), triggers)| {
+            let mut dedup = BTreeSet::new();
+            let unique_triggers = triggers
+                .into_iter()
+                .filter(|t| dedup.insert(t.clone()))
+                .collect();
+            SoftGraphEdge {
+                from,
+                to,
+                triggers: unique_triggers,
+            }
+        })
+        .collect()
+}
+
 struct SoftEdgesCollected {
     neighbors: HashMap<String, BTreeSet<String>>,
     blockers: HashMap<String, BTreeSet<String>>,
     dependents: HashMap<String, BTreeSet<String>>,
     edge_details: Vec<SoftEdgeDetail>,
-    directed_labels: BTreeMap<(String, String), Vec<String>>,
+    directed_triggers: BTreeMap<(String, String), Vec<SoftEdgeTrigger>>,
 }
 
 impl SoftEdgesCollected {
@@ -540,7 +567,7 @@ impl SoftEdgesCollected {
             blockers: map(),
             dependents: map(),
             edge_details: Vec::new(),
-            directed_labels: BTreeMap::new(),
+            directed_triggers: BTreeMap::new(),
         }
     }
 
@@ -552,7 +579,7 @@ impl SoftEdgesCollected {
         detail_from: &str,
         detail_to: &str,
         is_directed_blocker: bool,
-        kind: &str,
+        kind: SoftDepKind,
         when_option: &str,
         reason: &str,
     ) {
@@ -572,14 +599,17 @@ impl SoftEdgesCollected {
         } else if let Some(set) = self.dependents.get_mut(detail_from) {
             set.insert(detail_to.to_owned());
         }
-        self.directed_labels
+        self.directed_triggers
             .entry((graph_src.to_owned(), graph_dst.to_owned()))
             .or_default()
-            .push(format!("{kind} ({when_option})"));
+            .push(SoftEdgeTrigger {
+                kind,
+                when_option: when_option.to_owned(),
+            });
         self.edge_details.push(SoftEdgeDetail {
             from: detail_from.to_owned(),
             to: detail_to.to_owned(),
-            kind: kind.to_owned(),
+            kind,
             when_option: when_option.to_owned(),
             reason: reason.to_owned(),
         });
@@ -598,16 +628,7 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                 reason,
                 ..
             } => {
-                collected.register(
-                    to,
-                    from,
-                    to,
-                    from,
-                    true,
-                    dep.kind_name(),
-                    when_option,
-                    reason,
-                );
+                collected.register(to, from, to, from, true, dep.kind(), when_option, reason);
             }
             SoftDep::SoftRequiresAny {
                 from,
@@ -622,7 +643,7 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                         &target.to,
                         from,
                         true,
-                        dep.kind_name(),
+                        dep.kind(),
                         when_option,
                         reason,
                     );
@@ -642,7 +663,7 @@ fn collect_soft_edges(manifest: &DecisionManifest) -> SoftEdgesCollected {
                         from,
                         &target.to,
                         false,
-                        dep.kind_name(),
+                        dep.kind(),
                         when_option,
                         reason,
                     );

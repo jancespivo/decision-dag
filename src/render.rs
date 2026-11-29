@@ -3,7 +3,13 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use crate::model::{AnalysisReport, MAX_MARKDOWN_SOFT_PROFILE_ROWS};
+use decision_dag::model::AnalysisReport;
+
+use crate::transform::{
+    format_hard_triggers, format_soft_triggers, independence_display_name, soft_dep_kind_name,
+};
+
+const MAX_MARKDOWN_SOFT_PROFILE_ROWS: usize = 32;
 
 fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
     out.write_fmt(args)
@@ -95,13 +101,13 @@ fn write_mermaid_section(out: &mut String, report: &AnalysisReport) {
     for edge in &report.hard_graph_edges {
         let src = mermaid_node_id(&edge.from);
         let dst = mermaid_node_id(&edge.to);
-        let lbl = edge.label.replace('"', "'");
+        let lbl = format_hard_triggers(&edge.triggers).replace('"', "'");
         push_fmt(out, format_args!("    {src} -->|\"{lbl}\"| {dst}\n"));
     }
     for edge in &report.soft_graph_edges {
         let src = mermaid_node_id(&edge.from);
         let dst = mermaid_node_id(&edge.to);
-        let lbl = edge.label.replace('"', "'");
+        let lbl = format_soft_triggers(&edge.triggers).replace('"', "'");
         push_fmt(out, format_args!("    {src} -.->|\"{lbl}\"| {dst}\n"));
     }
     out.push_str("```\n\n");
@@ -154,7 +160,7 @@ fn write_independence_section(out: &mut String, report: &AnalysisReport) {
             format_args!(
                 "| Wave {} | {desc} | {rfc} | {} | {hard_blockers} | {soft_blockers} | {dependents} | {softs} |\n",
                 dec.wave,
-                dec.class.display_name()
+                independence_display_name(dec.class)
             ),
         );
     }
@@ -193,7 +199,10 @@ fn write_clusters_section(out: &mut String, report: &AnalysisReport) {
                 out,
                 format_args!(
                     "  - `{}` -> `{}` (`{}` on `{}`{reason})\n",
-                    edge.from, edge.to, edge.kind, edge.when_option
+                    edge.from,
+                    edge.to,
+                    soft_dep_kind_name(edge.kind),
+                    edge.when_option
                 ),
             );
         }
@@ -245,7 +254,7 @@ fn write_profiles_section(out: &mut String, report: &AnalysisReport, mult_expr: 
 fn write_profile_table(
     out: &mut String,
     core_ids: &[String],
-    profiles: &[BTreeMap<String, String>],
+    profiles: &[BTreeMap<String, Option<String>>],
 ) {
     if profiles.is_empty() {
         out.push_str("No coherent profiles satisfy all constraints.\n");
@@ -271,7 +280,7 @@ fn write_profile_table(
     for (idx, prof) in profiles.iter().enumerate() {
         push_fmt(out, format_args!("| {} |", idx + 1));
         for id in core_ids {
-            let val = prof.get(id).map_or("N/A", String::as_str);
+            let val = prof.get(id).and_then(Option::as_deref).unwrap_or("N/A");
             push_fmt(out, format_args!(" {val} |"));
         }
         out.push('\n');
